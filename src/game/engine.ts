@@ -96,6 +96,7 @@ export class Game {
   private camHeightSmooth = 2.55;
   private camDistSmooth = 6.8;
   private driftCamBlend = 0;
+  private camSlip = 0;
   private focusVec = new THREE.Vector3();
   private focusTargetVec = new THREE.Vector3();
   private camFocusValid = false;
@@ -1846,7 +1847,12 @@ export class Game {
     } else {
       const speed = p.speed;
       const velYaw = speed > 6 && p.forward > 0 ? Math.atan2(p.vx, p.vz) : p.yaw;
-      const slip = wrap(velYaw - p.yaw);
+      const rawSlip = wrap(velYaw - p.yaw);
+      // Filter the velocity heading separately from the car. A countersteer can
+      // remove slip quickly; the camera should follow that recovery smoothly.
+      if (!this.camFocusValid) this.camSlip = rawSlip;
+      else this.camSlip += wrap(rawSlip - this.camSlip) * (1 - Math.exp(-raw * 10));
+      const slip = this.camSlip;
       // While drifting the camera trails the *velocity* direction so the nose is visible
       // swinging through the corner; when it settles it smoothly recentres behind the car.
       // During a sustained slide the drift blend holds the lead instead of snapping back each frame.
@@ -1877,7 +1883,7 @@ export class Game {
       } else {
         const far = this.camMode === 1;
         // the camera lags on hard acceleration and closes up under braking (smoothed so it breathes, not steps)
-        const distT = (far ? 11 : 6.8) + Math.min(1.3, speed * 0.018) + clamp(p.accel * 0.045, -0.9, 0.55)
+        const distT = (far ? 11 : 6.8) + Math.min(2.1, speed * 0.028) + clamp(p.accel * 0.045, -0.9, 0.55)
           + (p.drifting ? 0.9 : 0) + (p.nitroOn ? 0.5 : 0);
         const heightT = (far ? 4.5 : 2.55) + clamp(p.accel * 0.055, -0.5, 0.9) + (p.airborne ? 0.7 : 0) + (p.drifting ? 0.25 : 0);
         this.camDistSmooth += (distT - this.camDistSmooth) * (1 - Math.exp(-raw * 5));

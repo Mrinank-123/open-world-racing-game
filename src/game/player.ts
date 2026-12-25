@@ -240,7 +240,7 @@ export class Player {
       const massFactor = 1 / Math.sqrt(this.spec.mass);
       const speedT = clamp(steerSpeed / 65, 0, 1);
       const responseT = speedT * speedT * (3 - 2 * speedT);
-      let rate = target === 0 ? 8.5 : lerp(12, 7, responseT);
+      let rate = target === 0 ? 9 : lerp(13, 8, responseT);
       if (opposite) rate *= 1.22;
       rate *= massFactor;
       this.steer += (target - this.steer) * (1 - Math.exp(-rate * dt));
@@ -256,8 +256,8 @@ export class Player {
       // countersteering takes this branch out and lets traction recover.
       const slideDirection = this.drifting ? this.driftDirection : Math.sign(betaBefore);
       const sameSlideDirection = slideDirection === 0 || Math.sign(betaBefore) === slideDirection;
-      powerSlide = controlled && inp.throttle && !inp.handbrake && speedNow > 14 && Math.abs(this.steer) > 0.65
-        && absBetaBefore > 0.09 && this.steer * betaBefore > 0 && sameSlideDirection
+      powerSlide = controlled && inp.throttle && !inp.handbrake && speedNow > 10 && Math.abs(this.steer) > 0.25
+        && absBetaBefore > 0.06 && this.steer * betaBefore > 0 && sameSlideDirection
         && !this.driftRecovery && (this.drifting || this.handbrakeS > 0.04);
 
       // ---------------------------------------------------------- yaw and drift
@@ -280,20 +280,35 @@ export class Player {
         const driftCap = yawLimit * (1.05 + 0.25 * this.handbrakeS);
         wTarget = clamp(wTarget + this.handbrakeS * driftMoment * speedAuthority * steerAuthority, -driftCap, driftCap);
       }
-      const maxDriftAngle = 0.55 + (this.spec.drift - 1) * 0.12;
-      const overBefore = clamp((absBetaBefore - maxDriftAngle) / 0.35, 0, 1);
-      let alignment = 0;
-      if (vF > 0 && absBetaBefore > 0.12) {
-        if (overBefore > 0) alignment = 2.5 + overBefore * 4;
-        else if (!inp.handbrake && (this.drifting || powerSlide)) alignment = powerSlide ? 0.35 : 1.6 + (counterBefore ? 1 : 0);
-        else if (this.handbrakeS < 0.2) alignment = 0.5;
+      const driftAngleLimit = 0.55 + (this.spec.drift - 1) * 0.12;
+      const overBefore = clamp((absBetaBefore - driftAngleLimit) / 0.35, 0, 1);
+      const countering = counterBefore || (this.drifting && this.steer * betaBefore < 0);
+      const intentionalDrift = !this.driftRecovery && (powerSlide || (this.handbrakeS > 0.15 && this.steer * betaBefore > 0) || (this.drifting && Math.abs(this.steer) > 0.12 && this.steer * betaBefore > 0));
+      const driftDirectionNow = this.drifting ? this.driftDirection : Math.sign(betaBefore);
+      const driftAuthority = (this.drifting ? Math.max(this.driftBlend, 0.35) : this.handbrakeS) * clamp((speedNow - 6) / 8, 0, 1);
+      const targetMagnitude = (0.30 + 0.10 * this.spec.drift) * (0.72 + 0.28 * Math.abs(this.steer));
+      const targetBeta = intentionalDrift && !countering && driftDirectionNow !== 0
+        ? driftDirectionNow * targetMagnitude * driftAuthority : 0;
+      // A slip-angle controller is the arcade equivalent of rear-tire yaw
+      // moment: hold a useful angle while sliding, and return to zero when
+      // the driver countersteers or releases the slide.
+      const slideCorrection = intentionalDrift || countering || this.drifting || (this.driftRecovery && absBetaBefore > 0.12) || absBetaBefore > driftAngleLimit;
+      if (vF > 0 && speedNow > 2 && slideCorrection) {
+        const angleError = clamp(targetBeta - betaBefore, -0.65, 0.65);
+        const alignment = countering ? 4.2 : intentionalDrift ? 2.4 : 2.8 + overBefore * 3;
+        wTarget += angleError * alignment;
       }
-      // Self-aligning torque turns the nose toward the velocity vector. It
-      // fades in near the drift limit and assists recovery after release.
-      if (alignment > 0) wTarget -= betaBefore * alignment;
       const yawCeiling = yawLimit * (1 + 0.35 * this.handbrakeS + (powerSlide ? 0.08 : 0));
       wTarget = clamp(wTarget, -yawCeiling, yawCeiling);
-      const response = lerp(12, 8, clamp(speedNow / 65, 0, 1)) / Math.sqrt(this.spec.mass) * (counterBefore ? 1.15 : 1);
+      if (vF > 0 && speedNow > 6 && intentionalDrift && !countering && driftAuthority > 0.01) {
+        const slipGrip = powerSlide
+          ? lerp((9 + 5 * this.spec.grip) / Math.sqrt(this.spec.mass) * surf, (1.35 / this.spec.drift) * surf, this.driftBlend)
+          : lerp((9 + 5 * this.spec.grip) / Math.sqrt(this.spec.mass) * surf, (1.55 / this.spec.drift) * surf, this.handbrakeS);
+        const slipYawTarget = slipGrip * betaBefore + (targetBeta - betaBefore) * 4.5;
+        wTarget = lerp(wTarget, clamp(slipYawTarget, -yawCeiling, yawCeiling), driftAuthority);
+      }
+      wTarget *= clamp(speedNow / 3, 0, 1);
+      const response = lerp(14, 8, clamp(speedNow / 65, 0, 1)) / Math.sqrt(this.spec.mass) * (counterBefore ? 1.15 : 1);
       const centering = Math.abs(this.steer) < 0.08 && !inp.handbrake ? 2 : 0;
       this.yawRate += (wTarget - this.yawRate) * (1 - Math.exp(-(response + centering) * dt));
       this.yawRate = clamp(this.yawRate, -yawCeiling, yawCeiling);
@@ -314,13 +329,20 @@ export class Player {
       const headingError = wrapAngle(desiredHeading - currentHeading);
       const absError = Math.abs(headingError);
       const gripBase = (9 + 5 * this.spec.grip) / Math.sqrt(this.spec.mass);
-      let grip = gripBase * surf * (1 - 0.25 * this.driftBlend);
-      if (powerSlide) grip = lerp(grip, (2.1 / this.spec.drift) * surf, 0.82);
-      if (this.handbrakeS > 0.001) grip = lerp(grip, (1.25 / this.spec.drift) * surf, this.handbrakeS);
+      const normalGrip = gripBase * surf;
+      let grip = normalGrip;
+      if (this.handbrakeS > 0.001) grip = lerp(grip, (1.55 / this.spec.drift) * surf, this.handbrakeS);
+      if (powerSlide) grip = lerp(grip, (1.35 / this.spec.drift) * surf, this.driftBlend);
       if (!controlled) grip = 8;
-      const over = clamp((absError - maxDriftAngle) / 0.35, 0, 1);
-      if (over > 0) grip *= 1 + over * 2.5;
-      if ((this.drifting || absError > 0.3) && this.steer * betaBefore < 0) grip *= 1.8;
+      // Only angles beyond a genuine spin threshold receive extra grip. The
+      // normal drift band is controlled by the yaw target above.
+      const spinAngle = 0.85 + (this.spec.drift - 1) * 0.08;
+      const over = clamp((absError - spinAngle) / 0.35, 0, 1);
+      if (over > 0) grip *= 1 + over * 2;
+      if (countering && absError > 0.3) {
+        const recovery = clamp((absError - 0.3) / 0.35, 0, 1);
+        grip = lerp(grip, normalGrip * 1.2, recovery * 0.65);
+      }
       if (speedBefore > 1.5) {
         const alignedHeading = currentHeading + headingError * (1 - Math.exp(-grip * dt));
         const scrubRate = (0.32 * absError * absError) * (inp.handbrake ? 1.35 : 1) * (this.offroad ? 1.5 : 1);
@@ -357,9 +379,9 @@ export class Player {
     // not qualify; handbrake and deliberate power-slide input do. The blend is
     // smoothed for grip and camera transitions rather than used as a hard switch.
     const finalBeta = Math.atan2(vR, Math.max(Math.abs(vF), 1));
-    const driftEnter = !this.airborne && !this.driftRecovery && this.speed > 10 && Math.abs(finalBeta) > 0.22 && Math.abs(vR) > 3 && (this.handbrakeS > 0.15 || powerSlide);
+    const driftEnter = !this.airborne && !this.driftRecovery && this.speed > 9 && Math.abs(finalBeta) > 0.18 && Math.abs(vR) > 2.2 && (this.handbrakeS > 0.15 || powerSlide);
     const directionChanged = this.drifting && this.driftDirection !== 0 && Math.sign(vR) !== 0 && Math.sign(vR) !== this.driftDirection;
-    const driftExit = this.airborne || this.speed < 8 || Math.abs(finalBeta) < 0.12 || Math.abs(vR) < 1.8 || vF < 0 || directionChanged;
+    const driftExit = this.airborne || this.speed < 6 || Math.abs(finalBeta) < 0.07 || Math.abs(vR) < 1.2 || vF < 0 || directionChanged;
     if (!this.drifting) {
       this.drifting = driftEnter;
       if (this.drifting) this.driftDirection = Math.sign(vR) || Math.sign(this.steer) || 1;
@@ -368,7 +390,7 @@ export class Player {
       this.driftRecovery = true;
       this.driftDirection = 0;
     }
-    this.driftBlend += ((this.drifting ? 1 : 0) - this.driftBlend) * (1 - Math.exp(-dt * (this.drifting ? 7 : 4.5)));
+    this.driftBlend += ((this.drifting ? 1 : 0) - this.driftBlend) * (1 - Math.exp(-dt * (this.drifting ? 4 : 2.2)));
 
     if (this.nitroOn) this.nitro = Math.max(0, this.nitro - (27 - up.nitro * 2.5) * dt);
     else this.nitro = Math.min(100, this.nitro + (this.drifting ? 13 : 3.5) * dt);
