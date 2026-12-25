@@ -500,7 +500,7 @@ export class CarFactory {
   }
 
   defineBatches(b: Batcher) {
-    b.define("car-paint", new THREE.MeshPhysicalMaterial({ vertexColors: true, metalness: 0.5, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.08 }));
+    b.define("car-paint", new THREE.MeshPhysicalMaterial({ vertexColors: true, metalness: 0.28, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.12, envMapIntensity: 1.25 }));
     b.define("car-glass", this.glass);
     b.define("car-trim", this.trim);
     b.define("car-chrome", this.chrome, false);
