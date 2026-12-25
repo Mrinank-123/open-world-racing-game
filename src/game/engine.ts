@@ -93,6 +93,12 @@ export class Game {
   private camMode = 0;
   private camYaw = 0;
   private camShake = 0;
+  private camHeightSmooth = 2.55;
+  private camDistSmooth = 6.8;
+  private driftCamBlend = 0;
+  private focusVec = new THREE.Vector3();
+  private focusTargetVec = new THREE.Vector3();
+  private camFocusValid = false;
   private orbit = 2.5;
   private photoCam = { yaw: 2.4, pitch: 0.2, dist: 8 };
   private pixelRatio = 1;
@@ -542,6 +548,7 @@ export class Game {
     p.y = this.city.ground(p.x, p.z).y;
     p.airborne = false;
     this.camYaw = p.yaw;
+    this.camFocusValid = false;
     this.popup("BACK ON THE ROAD", "", "white");
   }
   /** With a crew online the world keeps running; we only release the controls. */
@@ -1774,11 +1781,25 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ camera
+  private smoothCameraFocus(target: THREE.Vector3, raw: number) {
+    if (!this.camFocusValid || this.focusVec.distanceToSquared(target) > 400) {
+      this.focusVec.copy(target);
+      this.camFocusValid = true;
+    } else {
+      this.focusVec.lerp(target, 1 - Math.exp(-raw * 24));
+    }
+  }
+
   private updateCamera(raw: number) {
     const p = this.player, cam = this.camera;
     const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
     let fov = 62;
     const clip = (fromY: number, x: number, y: number, z: number, ox = p.x, oz = p.z) => this.city.colliders.clipCamera(ox, fromY, oz, x, y, z);
+    // Cinematic cameras own the view directly. Invalidate the chase look target
+    // so returning to driving cannot interpolate from an old location.
+    if (this.photo || this.phase === "menu" || this.phase === "over" || this.phase === "arrest" || this.phase === "wreck" || this.takedownCam) {
+      this.camFocusValid = false;
+    }
     if (this.photo) {
       const o = this.photoCam, k = this.keys;
       if (k.has("a") || k.has("arrowleft")) o.yaw -= raw * 1.3;
@@ -1819,22 +1840,43 @@ export class Game {
     } else {
       const speed = p.speed;
       const velYaw = speed > 6 && p.forward > 0 ? Math.atan2(p.vx, p.vz) : p.yaw;
-      let target = p.yaw + wrap(velYaw - p.yaw) * (p.drifting ? 0.85 : 0.55) + p.steer * 0.06 * Math.min(1, speed / 25);
+      const slip = wrap(velYaw - p.yaw);
+      // While drifting the camera trails the *velocity* direction so the nose is visible
+      // swinging through the corner; when it settles it smoothly recentres behind the car.
+      // During a sustained slide the drift blend holds the lead instead of snapping back each frame.
+      const driftTarget = p.drifting ? 1 : 0;
+      this.driftCamBlend += (driftTarget - this.driftCamBlend) * (1 - Math.exp(-raw * (driftTarget > this.driftCamBlend ? 5.5 : 6.5)));
+      const velFactor = 0.52 + 0.32 * this.driftCamBlend;
+      let target = p.yaw + slip * velFactor + p.steer * 0.06 * Math.min(1, speed / 25);
+      // hold the camera steady while reversing so backing up doesn't whip it round
+      if (p.forward < -2) target = this.camYaw;
       if (this.keys.has("v")) target += Math.PI;
-      this.camYaw += wrap(target - this.camYaw) * (1 - Math.exp(-raw * 7));
+      const camRate = this.camMode >= 2 ? 26 : 10.5 - 1.5 * clamp(speed / 70, 0, 1);
+      this.camYaw += wrap(target - this.camYaw) * (1 - Math.exp(-raw * camRate));
       const cs = Math.sin(this.camYaw), cc = Math.cos(this.camYaw);
+      const focusLead = 5 + clamp(speed * 0.01, 0, 1) + this.driftCamBlend * 1.5;
       if (this.camMode >= 2) {
         const ahead = this.camMode === 2 ? 0.45 : 2.45, up = this.camMode === 2 ? 1.42 : 0.72;
         const back = this.keys.has("v") ? -1 : 1;
-        cam.position.set(p.x + fx * ahead * back, p.y + up, p.z + fz * ahead * back);
-        cam.lookAt(p.x + fx * 30 * back, p.y + up - 1, p.z + fz * 30 * back);
+        // smoothed cockpit/hood mounts so acceleration pitch and bumps don't jitter the view
+        this.camHeightSmooth += (up - this.camHeightSmooth) * (1 - Math.exp(-raw * 22));
+        this.camDistSmooth += (ahead * back - this.camDistSmooth) * (1 - Math.exp(-raw * 18));
+        // Keep the chase focus current even while the hood camera owns lookAt;
+        // switching back therefore does not cut to an old target.
+        this.focusTargetVec.set(p.x + cs * focusLead, p.y + 1.15, p.z + cc * focusLead);
+        this.smoothCameraFocus(this.focusTargetVec, raw);
+        cam.position.set(p.x + fx * this.camDistSmooth, p.y + this.camHeightSmooth, p.z + fz * this.camDistSmooth);
+        cam.lookAt(p.x + fx * 30 * back, p.y + this.camHeightSmooth - 1, p.z + fz * 30 * back);
         fov = 70;
       } else {
         const far = this.camMode === 1;
-        // the camera lags on hard acceleration and closes up under braking
-        const dist = (far ? 11 : 6.8) + Math.min(1.3, speed * 0.018) + clamp(p.accel * 0.045, -0.9, 0.55);
-        const height = far ? 4.5 : 2.55;
-        let x = p.x - cs * dist, y = p.y + height, z = p.z - cc * dist;
+        // the camera lags on hard acceleration and closes up under braking (smoothed so it breathes, not steps)
+        const distT = (far ? 11 : 6.8) + Math.min(1.3, speed * 0.018) + clamp(p.accel * 0.045, -0.9, 0.55)
+          + (p.drifting ? 0.9 : 0) + (p.nitroOn ? 0.5 : 0);
+        const heightT = (far ? 4.5 : 2.55) + clamp(p.accel * 0.055, -0.5, 0.9) + (p.airborne ? 0.7 : 0) + (p.drifting ? 0.25 : 0);
+        this.camDistSmooth += (distT - this.camDistSmooth) * (1 - Math.exp(-raw * 5));
+        this.camHeightSmooth += (heightT - this.camHeightSmooth) * (1 - Math.exp(-raw * 5.5));
+        let x = p.x - cs * this.camDistSmooth, y = p.y + this.camHeightSmooth, z = p.z - cc * this.camDistSmooth;
         const t = clip(p.y + 1.5, x, y, z);
         if (t < 1) {
           x = p.x + (x - p.x) * t;
@@ -1842,7 +1884,11 @@ export class Game {
           y += (1 - t) * 2.4;
         }
         cam.position.set(x, y, z);
-        cam.lookAt(p.x + cs * 5, p.y + 1.15, p.z + cc * 5);
+        // Lead the look target so fast corners keep the road ahead in frame.
+        // The shared focus smoother also keeps mode transitions continuous.
+        this.focusTargetVec.set(p.x + cs * focusLead, p.y + 1.15, p.z + cc * focusLead);
+        this.smoothCameraFocus(this.focusTargetVec, raw);
+        cam.lookAt(this.focusVec);
       }
       fov += Math.min(1, speed / 75) * 15 + (p.nitroOn ? 8 : 0) - (this.timeScale < 1 ? 7 : 0);
       if (this.phase === "countdown") {
@@ -1850,9 +1896,11 @@ export class Game {
         const a = p.yaw + Math.PI + k * 2.5, rad = 6.8 + k * 1.4;
         cam.position.set(p.x + Math.sin(a) * rad, p.y + 2.55 - k * 1.3, p.z + Math.cos(a) * rad);
         cam.lookAt(p.x + fx * 5 * (1 - k), p.y + 1.15 - k * 0.45, p.z + fz * 5 * (1 - k));
+        this.focusTargetVec.set(p.x + cs * focusLead, p.y + 1.15, p.z + cc * focusLead);
+        this.smoothCameraFocus(this.focusTargetVec, raw);
         fov = 62 - k * 14;
       }
-      const shake = (this.camShake * 0.3 + Math.max(0, speed - 45) * 0.0011 + (p.nitroOn ? 0.018 : 0) + (p.offroad && speed > 10 ? 0.035 : 0)) * this.settings.shake;
+      const shake = (this.camShake * 0.26 + Math.max(0, speed - 50) * 0.0008 + (p.nitroOn ? 0.012 : 0) + (p.offroad && speed > 10 ? 0.025 : 0)) * this.settings.shake;
       if (shake > 0.002) {
         cam.position.x += (Math.random() - 0.5) * shake;
         cam.position.y += (Math.random() - 0.5) * shake;
@@ -1861,7 +1909,7 @@ export class Game {
     }
     const floor = this.city.ground(cam.position.x, cam.position.z).y + 0.7;
     if (cam.position.y < floor) cam.position.y = floor;
-    cam.fov += (fov - cam.fov) * Math.min(1, raw * 6);
+    cam.fov += (fov - cam.fov) * (1 - Math.exp(-raw * 6));
     cam.updateProjectionMatrix();
     this.particles.setViewport(this.renderer.domElement.height, cam.fov);
   }
@@ -2162,6 +2210,7 @@ export class Game {
     this.player.z = z;
     this.player.yaw = this.camYaw = yaw;
     this.player.vx = this.player.vz = 0;
+    this.camFocusValid = false;
   }
   debugHeat(v: number) {
     this.police.addHeat(v);
@@ -2173,6 +2222,7 @@ export class Game {
     this.camera.lookAt(look[0], look[1], look[2]);
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
+    this.camFocusValid = false;
     this.atmos.update(0, this.time, new THREE.Vector3(look[0], 0, look[2]), this.camera);
     this.particles.setViewport(this.renderer.domElement.height, fov);
     const f = new THREE.Vector3(look[0], 0, look[2]);
@@ -2205,6 +2255,7 @@ export class Game {
     p.vz = Math.cos(yaw) * speed;
     this.phase = "playing";
     this.camYaw = yaw;
+    this.camFocusValid = false;
   }
   /** Runs the simulation without rendering and returns samples of the player's state. */
   debugTrace(seconds: number, input: Partial<Input>, every = 0.1) {
