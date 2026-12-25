@@ -544,11 +544,11 @@ export class Game {
       p.z = at.z + Math.sin(yaw) * 1.9;
       p.yaw = yaw;
     }
-    p.vx = p.vz = p.vy = 0;
     p.y = this.city.ground(p.x, p.z).y;
-    p.airborne = false;
+    p.resetMotion();
     this.camYaw = p.yaw;
     this.camFocusValid = false;
+    this.driftCamBlend = 0;
     this.popup("BACK ON THE ROAD", "", "white");
   }
   /** With a crew online the world keeps running; we only release the controls. */
@@ -658,6 +658,8 @@ export class Game {
     this.countdown = 3.6;
     this.lastCount = 0;
     this.camYaw = syaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
     const mode = this.settings.mode;
     if (mode === "pursuit" && !opts.spawn) {
       this.police.activate(this.police.cops[0], -1.9, -60, 0, true);
@@ -1114,6 +1116,8 @@ export class Game {
     this.player.reset(g.x, g.z, g.yaw);
     this.player.y = this.city.ground(g.x, g.z).y;
     this.camYaw = g.yaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
     // outline for the track map, scaled into a 100-unit box
     const pts = track.outline(10);
     const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]);
@@ -1185,6 +1189,8 @@ export class Game {
     p.y = q.y;
     p.nitro = nitro;
     this.camYaw = q.yaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
   }
 
   private finishRace(me: Standing) {
@@ -2211,6 +2217,7 @@ export class Game {
     this.player.yaw = this.camYaw = yaw;
     this.player.vx = this.player.vz = 0;
     this.camFocusValid = false;
+    this.driftCamBlend = 0;
   }
   debugHeat(v: number) {
     this.police.addHeat(v);
@@ -2256,6 +2263,7 @@ export class Game {
     this.phase = "playing";
     this.camYaw = yaw;
     this.camFocusValid = false;
+    this.driftCamBlend = 0;
   }
   /** Runs the simulation without rendering and returns samples of the player's state. */
   debugTrace(seconds: number, input: Partial<Input>, every = 0.1) {
