@@ -1,0 +1,162 @@
+export type TimeOfDay = "day" | "golden" | "night" | "cycle";
+export type Weather = "clear" | "rain" | "fog" | "dynamic";
+export type Quality = "low" | "medium" | "high";
+import type { Guidance } from "./nav";
+
+export type Mode = "pursuit" | "checkpoint" | "freeroam" | "mission" | "race";
+export type Difficulty = "rookie" | "pro" | "legend";
+export type CarId = "vesper" | "kestrel" | "brutus" | "meridian" | "bastion" | "halcyon";
+export type BodyStyle = "coupe" | "hatch" | "muscle" | "super" | "sedan" | "suv" | "van";
+export type Tone = "gold" | "red" | "cyan" | "green" | "white";
+export type GamePhase = "menu" | "countdown" | "playing" | "arrest" | "wreck" | "over";
+export type RunResult = "arrested" | "totaled" | "finished" | "timeout" | "mission" | "race";
+export interface RaceRow { id: string; name: string; color: string; me: boolean; lap: number; status: string; gap: string }
+export interface RaceHud {
+  track: string; pos: number; of: number; lap: number; laps: number; time: number; best: number; last: number;
+  wrongWay: boolean; offTrack: boolean; finished: boolean; ends: number; board: RaceRow[];
+  map: string; mapW: number; mapH: number; dots: { x: number; y: number; color: string; me: boolean }[]; gate: [number, number];
+}
+export interface MissionHud { brief: string; kind: string; title: string; icon: string; line: string; value: string; bar: number | null; danger: boolean }
+export interface MissionResult { id: string; name: string; kind: string; won: boolean; detail: string; cash: number; time: number; best: number | null; newBest: boolean; first: boolean }
+
+export interface CarSpec {
+  id: CarId;
+  name: string;
+  tagline: string;
+  body: BodyStyle;
+  topSpeed: number; // m/s
+  accel: number;
+  handling: number;
+  nitro: number;
+  brake: number;
+  mass: number;
+  grip: number;
+  drift: number;
+  color: string;
+  price: number;
+  level: number;
+}
+
+export interface Upgrades { engine: number; speed: number; handling: number; brakes: number; nitro: number }
+
+export interface Settings {
+  carId: CarId;
+  color: string;
+  mode: Mode;
+  difficulty: Difficulty;
+  timeOfDay: TimeOfDay;
+  weather: Weather;
+  traffic: number;
+  quality: Quality;
+  upgrades: Upgrades;
+  rim: number;
+  rimColor: string;
+  master: number;
+  music: number;
+  sfx: number;
+  shake: number;
+}
+
+export interface Input {
+  throttle: boolean;
+  brake: boolean;
+  left: boolean;
+  right: boolean;
+  nitro: boolean;
+  handbrake: boolean;
+}
+
+export interface Popup { id: number; title: string; sub: string; tone: Tone; big: boolean; born: number }
+export interface RadioLine { id: number; who: string; text: string; born: number }
+
+export interface CrewMember {
+  id: string; name: string; color: string; score: number; stars: number; hp: number;
+  status: string; me: boolean; host: boolean; cp: number; dist: number;
+}
+
+export interface Toast { id: number; kind: "achievement" | "level" | "reward"; title: string; sub: string; born: number }
+export interface ActivityHud { title: string; value: string; sub: string }
+
+export interface HudState {
+  phase: GamePhase;
+  paused: boolean;
+  speed: number;
+  rpm: number;
+  gear: number;
+  heat: number;
+  stars: number;
+  pursuit: "none" | "chase" | "cooldown";
+  cooldown: number;
+  bounty: number;
+  cash: number;
+  rep: number;
+  score: number;
+  nitro: number;
+  health: number;
+  cops: number;
+  heli: boolean;
+  time: number;
+  distance: number;
+  takedowns: number;
+  nearMisses: number;
+  drift: number;
+  driftTotal: number;
+  maxSpeed: number;
+  smashed: number;
+  escapes: number;
+  topStars: number;
+  busted: number;
+  combo: number;
+  comboMult: number;
+  nitroActive: boolean;
+  drifting: boolean;
+  slowmo: boolean;
+  photo: boolean;
+  camera: number;
+  tiresBlown: boolean;
+  offroad: boolean;
+  muted: boolean;
+  street: string;
+  countdown: number;
+  popups: Popup[];
+  crew: CrewMember[];
+  teamScore: number;
+  level: number;
+  xpFrac: number;
+  xpTotal: number;
+  wallet: number;
+  activity: ActivityHud | null;
+  hidden: boolean;
+  grace: number;
+  copDist: number;
+  copAngle: number;
+  highway: boolean;
+  toasts: Toast[];
+  partsFound: number;
+  radio: RadioLine | null;
+  checkpoint: { index: number; total: number; distance: number; timeLeft: number } | null;
+  nav: Guidance | null;
+  mission: MissionHud | null;
+  race: RaceHud | null;
+  prompt: { id: string; name: string; kind: string; icon: string; brief: string } | null;
+  district: string;
+}
+
+export interface RunStats {
+  result: RunResult;
+  levelUp?: number | null;
+  mission?: MissionResult | null;
+  score: number;
+  cash: number;
+  rep: number;
+  time: number;
+  distance: number;
+  takedowns: number;
+  nearMisses: number;
+  maxSpeed: number;
+  bounty: number;
+  drift: number;
+  smashed: number;
+  escapes: number;
+  topStars: number;
+}
