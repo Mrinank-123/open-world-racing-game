@@ -1,5 +1,6 @@
 import Peer, { type DataConnection } from "peerjs";
-import type { CarId, Difficulty, Mode, PursuitState, TimeOfDay, Weather } from "../game/types";
+import type { CarAppearance, CarId, Difficulty, Mode, PursuitState, TimeOfDay, Weather } from "../game/types";
+import { defaultAppearance, normalizeAppearance } from "../game/garage";
 
 /**
  * Shared multiplayer layer for crews (up to 7) and race lobbies (up to 5).
@@ -23,7 +24,7 @@ const SEND_MS = 62;
 
 export type RoomKind = "crew" | "race";
 export interface Room { kind: RoomKind; max: number; track: string; laps: number; stage: "lobby" | "racing" | "results" }
-export interface Profile { name: string; carId: CarId; color: string }
+export interface Profile { name: string; carId: CarId; color: string; appearance?: CarAppearance }
 export interface CrewPlayer extends Profile { id: string; slot: number; host: boolean; ready: boolean; ping: number }
 export interface NetState {
   /** sender's clock (ms) when this state was captured */
@@ -79,11 +80,11 @@ function cleanState(s: unknown): NetState | null {
 function cleanProfile(p: unknown): Profile {
   const o = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
   const name = String(o.name ?? "Driver").replace(/[^\p{L}\p{N} _.\-']/gu, "").trim().slice(0, 14) || "Driver";
-  return {
-    name,
-    carId: (CAR_IDS.includes(o.carId as string) ? o.carId : "vesper") as CarId,
-    color: typeof o.color === "string" && /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : "#c3102f",
-  };
+  const carId = (CAR_IDS.includes(o.carId as string) ? o.carId : "vesper") as CarId;
+  const legacyColor = typeof o.color === "string" && /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : "#c3102f";
+  const fallback = { ...defaultAppearance(), color: legacyColor };
+  const appearance = normalizeAppearance({ color: legacyColor, ...(o.appearance && typeof o.appearance === "object" ? o.appearance : {}) }, fallback);
+  return { name, carId, color: appearance.color, appearance };
 }
 
 interface Sample { s: NetState; lt: number }
@@ -521,7 +522,7 @@ export class Net {
     const me = this.me;
     if (this.isHost) {
       const prof = cleanProfile(profile);
-      if (me && (me.name !== prof.name || me.carId !== prof.carId || me.color !== prof.color)) {
+      if (me && (me.name !== prof.name || me.carId !== prof.carId || me.color !== prof.color || JSON.stringify(me.appearance ?? null) !== JSON.stringify(prof.appearance ?? null))) {
         Object.assign(me, prof, { name: this.uniqueName(prof.name, this.myId) });
         this.sendRoster();
       }

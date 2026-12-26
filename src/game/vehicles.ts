@@ -1,9 +1,12 @@
 import * as THREE from "three";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { MeshData, at, box, cyl, merge, paint, Batcher } from "./geo";
-import { blobShadowTex, glowTex, plateTex, policeDecal, radialTex, tireTex } from "./textures";
-import type { BodyStyle, CarSpec } from "./types";
+import { blobShadowTex, canvas2d, canvasTex, glowTex, plateTex, policeDecal, radialTex, tireTex } from "./textures";
+import { defaultAppearance, normalizeAppearanceForBody } from "./garage";
+import type { BodyModId, BodyStyle, CarAppearance, CarSpec, DecalId, PaintFinish, WheelFinish } from "./types";
 import { disposeResources, materialTextures } from "./resources";
+
+export { RIM_STYLES } from "./garage";
 
 export const CARS: CarSpec[] = [
   { id: "vesper", name: "Vesper S6", tagline: "Balanced all-rounder", body: "coupe", topSpeed: 62, accel: 24, handling: 1.05, nitro: 0.9, brake: 1.0, mass: 1.0, grip: 1.0, drift: 1.0, color: "#c3102f", price: 0, level: 1 },
@@ -289,8 +292,6 @@ function buildStyle(style: BodyStyle, lo: boolean): StyleGeo {
   };
 }
 
-export const RIM_STYLES = ["Classic", "Mesh", "Turbine", "Disc"];
-
 function wheelGeo(rad: number, lo: boolean, style = 0) {
   const seg = lo ? 14 : 30;
   const rr = rad * 0.66;
@@ -391,6 +392,66 @@ export class CarFactory {
   private shadowGeo = new THREE.PlaneGeometry(2.9, 5.7).rotateX(-Math.PI / 2);
   private beamGeo = new THREE.PlaneGeometry(8, 13).rotateX(-Math.PI / 2);
   private batchMaterials: THREE.Material[] = [];
+  private modGeometries = new Map<string, THREE.BufferGeometry>();
+  private decalGeometry = new THREE.PlaneGeometry(1, 1);
+  private decalMaterials = new Map<DecalId, THREE.MeshStandardMaterial>();
+
+  /** Cached, body-fitted parts. They are shared by every instance of a style. */
+  private bodyMod(style: BodyStyle, id: BodyModId): THREE.BufferGeometry {
+    if (id === "stock") return new THREE.BufferGeometry();
+    const key = `${style}:${id}`;
+    const cached = this.modGeometries.get(key);
+    if (cached) return cached;
+    const g = this.style(style), p = g.prof;
+    const parts: THREE.BufferGeometry[] = [];
+    if (id === "splitter") {
+      parts.push(box(g.halfW * 1.62, 0.045, 0.32, 0, p.yb + 0.065, g.front + 0.08));
+    } else if (id === "skirts") {
+      const z = (p.wf + p.wr) / 2, length = Math.max(1.1, (p.wf - p.wr) * 0.72);
+      for (const side of [-1, 1]) parts.push(box(0.07, 0.14, length, side * (halfWidth(p, z) + 0.012), p.yb + 0.14, z));
+    } else if (id === "wing") {
+      const deck = interp(p.top, g.rear + 0.35), z = g.rear + 0.28;
+      parts.push(box(g.halfW * 1.55, 0.045, 0.32, 0, deck + 0.32, z));
+      for (const side of [-1, 1]) parts.push(box(0.05, 0.32, 0.08, side * g.halfW * 0.62, deck + 0.16, z));
+    }
+    const geometry = parts.length ? merge(parts) : new THREE.BufferGeometry();
+    parts.forEach((part) => part.dispose());
+    this.modGeometries.set(key, geometry);
+    return geometry;
+  }
+
+  private decalMaterial(id: DecalId): THREE.MeshStandardMaterial {
+    const cached = this.decalMaterials.get(id);
+    if (cached) return cached;
+    const [canvas, ctx] = canvas2d(512, 256);
+    ctx.clearRect(0, 0, 512, 256);
+    if (id === "stripe") {
+      ctx.fillStyle = "#f4f4f4";
+      ctx.fillRect(150, 0, 54, 256);
+      ctx.fillRect(300, 0, 54, 256);
+      ctx.fillStyle = "#d6a935";
+      ctx.fillRect(214, 0, 12, 256);
+      ctx.fillRect(364, 0, 12, 256);
+    } else if (id === "flame") {
+      const flame = (x: number, y: number, s: number) => {
+        ctx.beginPath(); ctx.moveTo(x, y + 100 * s);
+        ctx.bezierCurveTo(x + 20 * s, y + 30 * s, x + 100 * s, y + 70 * s, x + 150 * s, y);
+        ctx.bezierCurveTo(x + 125 * s, y + 105 * s, x + 65 * s, y + 150 * s, x, y + 100 * s);
+        ctx.fill();
+      };
+      ctx.fillStyle = "#ff5a1f"; flame(70, 45, 1.25);
+      ctx.fillStyle = "#f0a400"; flame(125, 75, 0.9);
+      ctx.fillStyle = "#fff0a0"; flame(175, 105, 0.55);
+    } else if (id === "number") {
+      ctx.fillStyle = "#f4f4f4"; ctx.beginPath(); ctx.arc(256, 128, 105, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#15171c"; ctx.lineWidth = 12; ctx.stroke();
+      ctx.fillStyle = "#15171c"; ctx.font = "900 142px Arial"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("07", 256, 137);
+    }
+    const texture = canvasTex(canvas);
+    const material = new THREE.MeshStandardMaterial({ map: texture, transparent: true, depthWrite: false, roughness: 0.42, metalness: 0.08, polygonOffset: true, polygonOffsetFactor: -4 });
+    this.decalMaterials.set(id, material);
+    return material;
+  }
 
   style(s: BodyStyle, lo = false) {
     const key = `${s}-${lo}`;
@@ -411,16 +472,27 @@ export class CarFactory {
     this.beamMat.visible = n > 0.05;
   }
 
-  build(style: BodyStyle, color: THREE.ColorRepresentation, opts: { police?: boolean; beam?: boolean; plate?: string; lod?: boolean; rimStyle?: number; rimColor?: string } = {}) {
+  build(style: BodyStyle, color: THREE.ColorRepresentation, opts: { police?: boolean; beam?: boolean; plate?: string; lod?: boolean; rimStyle?: number; rimColor?: string; appearance?: CarAppearance } = {}) {
     const lo = !!opts.lod;
     const g = this.style(style, lo);
     const m = new CarModel();
     m.front = g.front;
     m.rear = g.rear;
     m.wheelRadius = g.prof.rad;
+    const colorHex = `#${new THREE.Color(color).getHexString()}`;
+    const fallback = { ...defaultAppearance(), color: colorHex };
+    const legacy: CarAppearance = { ...fallback, rim: opts.rimStyle ?? 0, rimColor: opts.rimColor ?? fallback.rimColor };
+    const look = normalizeAppearanceForBody({ ...legacy, ...opts.appearance }, style, fallback);
+    m.root.userData.appearance = { ...look };
+    const finish: PaintFinish = look.finish;
     const paintMat = m.own(new THREE.MeshPhysicalMaterial({
-      color: opts.police ? 0x10141d : color, metalness: 0.42, roughness: 0.24, clearcoat: 0.92, clearcoatRoughness: 0.075, envMapIntensity: 1.35,
+      color: opts.police ? 0x10141d : look.color,
+      metalness: opts.police ? 0.42 : finish === "metallic" ? 0.78 : finish === "matte" ? 0.08 : 0.42,
+      roughness: opts.police ? 0.24 : finish === "matte" ? 0.78 : finish === "metallic" ? 0.2 : finish === "pearl" ? 0.16 : 0.24,
+      clearcoat: finish === "matte" ? 0.08 : finish === "solid" ? 0.92 : 1, clearcoatRoughness: finish === "matte" ? 0.65 : finish === "solid" ? 0.075 : 0.045, envMapIntensity: finish === "matte" ? 0.65 : 1.35, specularIntensity: 1,
     }));
+    paintMat.userData.finish = finish;
+    if (finish === "pearl") { paintMat.iridescence = 0.35; paintMat.iridescenceIOR = 1.3; }
     const tailMat = m.own(new THREE.MeshStandardMaterial({
       color: 0x650b0b, emissive: 0xff160e, emissiveIntensity: 0.75, roughness: 0.18, metalness: 0.12, envMapIntensity: 1.1,
     }));
@@ -443,6 +515,16 @@ export class CarFactory {
     add(g.chrome, this.chrome);
     add(g.head, this.head);
     add(g.tail, tailMat);
+    if (look.bodyMod !== "stock") add(this.bodyMod(style, look.bodyMod), look.bodyMod === "wing" ? this.trim : paintMat, true);
+    if (look.decal !== "none") {
+      const material = this.decalMaterial(look.decal);
+      for (const side of [-1, 1]) {
+        const decal = add(this.decalGeometry, material);
+        decal.scale.set(1.35, 0.5, 1);
+        decal.position.set(side * (halfWidth(g.prof, -0.05) + 0.014), beltOf(g.prof) - 0.25, -0.05);
+        decal.rotation.y = side * Math.PI / 2;
+      }
+    }
 
     const letters = "ABCDEFGHJKLMNPRSTVWXYZ";
     const rl = () => letters[Math.floor(Math.random() * letters.length)];
@@ -486,10 +568,15 @@ export class CarFactory {
       m.siren = { red, blue, glowR: sprite(0xff2030, 0.42), glowB: sprite(0x2a66ff, -0.42) };
     }
 
-    const wg = this.wheel(g.prof.rad, lo, opts.rimStyle ?? 0);
-    const rimMat = opts.rimColor ? m.own(new THREE.MeshStandardMaterial({
-      color: opts.rimColor, metalness: 0.95, roughness: 0.22, envMapIntensity: 1.35,
+    const wg = this.wheel(g.prof.rad, lo, look.rim);
+    const rimFinish: WheelFinish = look.rimFinish;
+    const rimMat = opts.appearance || opts.rimColor || opts.rimStyle !== undefined ? m.own(new THREE.MeshStandardMaterial({
+      color: look.rimColor,
+      metalness: rimFinish === "black" ? 0.72 : rimFinish === "satin" ? 0.68 : rimFinish === "gold" ? 0.9 : 0.95,
+      roughness: rimFinish === "chrome" ? 0.22 : rimFinish === "satin" ? 0.34 : 0.24,
+      envMapIntensity: rimFinish === "chrome" ? 1.35 : 1.25,
     })) : this.rim;
+    rimMat.userData.finish = rimFinish;
     const [tf, tr] = g.track;
     for (const [x, z, isFront] of [[-tf, g.prof.wf, 1], [tf, g.prof.wf, 1], [-tr, g.prof.wr, 0], [tr, g.prof.wr, 0]] as const) {
       const pivot = new THREE.Group();
@@ -582,11 +669,16 @@ export class CarFactory {
     }
     geometries.add(this.shadowGeo);
     geometries.add(this.beamGeo);
+    geometries.add(this.decalGeometry);
+    this.modGeometries.forEach((geo) => geometries.add(geo));
     [this.glass, this.trim, this.chrome, this.rubber, this.rim, this.head, this.shadow, this.beamMat, this.decal, ...this.batchMaterials].forEach(addMaterial);
+    this.decalMaterials.forEach(addMaterial);
     textures.add(this.glow);
     disposeResources(geometries, materials, textures);
     this.styles.clear();
     this.wheels.clear();
+    this.modGeometries.clear();
+    this.decalMaterials.clear();
     this.batchMaterials = [];
   }
 }

@@ -28,6 +28,8 @@ import { DRIFT_ZONES, JUMP_TIERS, MEDAL_NAME, PART_SPOTS, TRAPS, TRAP_TIERS, ZON
 import { CALLS, SLOT_COLORS, type Net, type NetState } from "../net/net";
 import type { RaceHud, ActivityHud, GamePhase, HudState, Input, Popup, RadioLine, RunResult, RunStats, Settings, Toast, Tone } from "./types";
 import { applyMaterialQuality, disposeObjectTree } from "./resources";
+import { Showroom } from "./showroom";
+import { appearanceFromSettings, normalizeUpgrades } from "./garage";
 
 type PickupKind = "nitro" | "repair" | "cash";
 interface Pickup { kind: PickupKind; group: THREE.Group; x: number; z: number; alive: boolean }
@@ -85,6 +87,15 @@ export class Game {
   private traffic: Traffic;
   private police: Police;
   private player: Player;
+  private showroom: Showroom;
+  private showroomActive = false;
+  private showroomOrbit = 0.65;
+  private showroomOrbitTarget = 0.65;
+  private showroomZoom = 8.8;
+  private showroomZoomTarget = 8.8;
+  private showroomPitch = 0.28;
+  private showroomPitchTarget = 0.28;
+  private showroomDrag: { x: number; y: number } | null = null;
   private audio = new AudioManager();
   private post: PostFX | null = null;
 
@@ -200,6 +211,7 @@ export class Game {
     });
     this.player = new Player(this.scene);
     this.remotes = new RemoteCars(this.scene, this.factory, (x, z) => this.city.ground(x, z).y);
+    this.showroom = new Showroom(this.renderer);
     this.people.onBark = (d) => this.audio.bark(d);
     this.traffic.onHonk = () => this.audio.horn(0.045);
     this.wildlife.onFlush = () => this.audio.flutter();
@@ -216,6 +228,10 @@ export class Game {
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("blur", this.onBlur);
     window.addEventListener("resize", this.resize);
+    window.addEventListener("pointerdown", this.onShowroomPointerDown);
+    window.addEventListener("wheel", this.onShowroomWheel, { passive: false });
+    window.addEventListener("pointermove", this.onShowroomPointerMove);
+    window.addEventListener("pointerup", this.onShowroomPointerUp);
     this.loop();
   }
 
@@ -371,15 +387,77 @@ export class Game {
     }
   }
 
+  /** Enter the studio without creating another renderer or vehicle factory. */
+  setShowroom(active: boolean) {
+    if (this.showroomActive === active) return;
+    this.showroomActive = active;
+    this.keys.clear();
+    this.touch = { ...NO_INPUT };
+    this.showroomDrag = null;
+    if (active && this.player.model) {
+      this.showroom.attach(this.player.model);
+      this.showroomOrbitTarget = this.showroomOrbit = 0.65;
+      this.showroomZoomTarget = this.showroomZoom = 8.8;
+      this.showroomPitchTarget = this.showroomPitch = 0.28;
+    } else if (!active) {
+      this.showroom.detach(this.player.model, this.scene);
+      this.player.syncModel();
+      this.camFocusValid = false;
+      this.camYaw = this.player.yaw;
+      this.camDistSmooth = 6.8;
+      this.camHeightSmooth = 2.55;
+    }
+  }
+
+  private onShowroomPointerDown = (e: PointerEvent) => {
+    if (!this.showroomActive) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.("aside, button, input, textarea, select, a, [role='button']")) return;
+    this.showroomDrag = { x: e.clientX, y: e.clientY };
+    e.preventDefault();
+  };
+  private onShowroomPointerMove = (e: PointerEvent) => {
+    if (!this.showroomActive || !this.showroomDrag) return;
+    const dx = e.clientX - this.showroomDrag.x, dy = e.clientY - this.showroomDrag.y;
+    this.showroomDrag = { x: e.clientX, y: e.clientY };
+    this.showroomOrbitTarget -= dx * 0.008;
+    this.showroomPitchTarget = clamp(this.showroomPitchTarget + dy * 0.005, 0.08, 0.85);
+  };
+  private onShowroomPointerUp = () => { this.showroomDrag = null; };
+  private onShowroomWheel = (e: WheelEvent) => {
+    if (!this.showroomActive) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.("aside, button, input, textarea, select, a, [role='button']")) return;
+    e.preventDefault();
+    this.showroomZoomTarget = clamp(this.showroomZoomTarget + Math.sign(e.deltaY) * 0.65, 4.8, 12);
+  };
+
+  private updateShowroom(raw: number) {
+    if (!this.showroomDrag) this.showroomOrbitTarget += raw * 0.075;
+    const ease = 1 - Math.exp(-raw * 10);
+    this.showroomOrbit += (this.showroomOrbitTarget - this.showroomOrbit) * ease;
+    this.showroomZoom += (this.showroomZoomTarget - this.showroomZoom) * ease;
+    this.showroomPitch += (this.showroomPitchTarget - this.showroomPitch) * ease;
+    const radius = this.showroomZoom, flat = Math.cos(this.showroomPitch) * radius;
+    this.camera.position.set(Math.sin(this.showroomOrbit) * flat, 1.0 + Math.sin(this.showroomPitch) * radius, Math.cos(this.showroomOrbit) * flat);
+    const shift = this.camera.aspect > 1.15 ? 1.8 : 0;
+    this.camera.lookAt(-Math.cos(this.showroomOrbit) * shift, 0.82, Math.sin(this.showroomOrbit) * shift);
+    this.camera.fov += (42 - this.camera.fov) * (1 - Math.exp(-raw * 6));
+    this.camera.updateProjectionMatrix();
+    this.showroom.update(raw);
+  }
+
   applySettings(s: Settings, force = false) {
     const prev = this.settings;
-    this.settings = { ...s, upgrades: { ...s.upgrades } };
+    const upgrades = normalizeUpgrades(s.upgrades);
+    const appearanceChanged = JSON.stringify(appearanceFromSettings(prev)) !== JSON.stringify(appearanceFromSettings(s));
+    this.settings = { ...s, upgrades };
     this.audio.setVolumes(s.master, s.music, s.sfx);
     this.traffic.view = s.quality === "high" ? 250 : s.quality === "medium" ? 180 : 120;
     if (force || prev.quality !== s.quality) this.applyQuality();
     if (force || prev.timeOfDay !== s.timeOfDay || prev.weather !== s.weather) this.applyEnvironment();
-    if (force || prev.carId !== s.carId || prev.color !== s.color || prev.rim !== s.rim || prev.rimColor !== s.rimColor) this.setCar();
-    else this.player.upgrades = { ...this.player.upgrades, ...s.upgrades };
+    if (force || prev.carId !== s.carId || appearanceChanged) this.setCar();
+    else this.player.upgrades = { ...this.player.upgrades, ...upgrades };
     if (force || prev.traffic !== s.traffic) this.traffic.setDensity(s.traffic, this.player.x, this.player.z);
     this.police.setDifficulty(s.difficulty);
   }
@@ -387,8 +465,11 @@ export class Game {
   private setCar() {
     const s = this.settings;
     const spec = CARS.find((c) => c.id === s.carId) ?? CARS[0];
-    this.player.setCar(this.factory, spec, s.color, s.upgrades, { style: s.rim, color: s.rimColor });
-    if (this.player.model) applyMaterialQuality(this.player.model.root, s.quality);
+    this.player.setCar(this.factory, spec, s.color, s.upgrades, { style: s.rim, color: s.rimColor }, appearanceFromSettings(s));
+    if (this.player.model) {
+      applyMaterialQuality(this.player.model.root, s.quality);
+      if (this.showroomActive) this.showroom.attach(this.player.model);
+    }
   }
 
   private applyQuality() {
@@ -411,6 +492,7 @@ export class Game {
       this.resize();
     }
     applyMaterialQuality(this.scene, q);
+    applyMaterialQuality(this.showroom.scene, q);
   }
 
   private applyEnvironment() {
@@ -627,6 +709,7 @@ export class Game {
   }
 
   toMenu() {
+    this.setShowroom(false);
     this.resetWorld();
     this.phase = "menu";
     this.setCar();
@@ -640,6 +723,7 @@ export class Game {
   }
 
   startRun(opts: { seed?: number; spawn?: { x: number; z: number; yaw: number }; mission?: string; navigate?: string } = {}) {
+    this.setShowroom(false);
     const careerJob = MISSIONS.find((m) => m.id === opts.mission);
     if (careerJob?.kind === "circuit") {
       const meta = careerMeta(careerJob);
@@ -866,6 +950,11 @@ export class Game {
   // ------------------------------------------------------------------ simulation
   private update(raw: number) {
     if (this.fakeNow !== null) this.fakeNow += raw * 1000;
+    if (this.showroomActive) {
+      this.time += raw;
+      this.updateShowroom(raw);
+      return;
+    }
     if (this.slowT > 0) {
       this.slowT -= raw;
       if (this.slowT <= 0) this.timeScale = 1;
@@ -1111,6 +1200,7 @@ export class Game {
   // ------------------------------------------------------------------ track racing
   /** Puts this car on the grid of a circuit. `goAt` is the shared start moment on this device's clock. */
   startRace(o: { track: string; laps: number; slot: number; goAt: number; careerEvent?: string }) {
+    this.setShowroom(false);
     const track = getTracks().get(o.track);
     if (!track) return;
     const careerEvent = o.careerEvent ? MISSIONS.find((m) => m.id === o.careerEvent) ?? null : null;
@@ -2021,6 +2111,10 @@ export class Game {
 
   // ------------------------------------------------------------------ rendering
   private render(raw: number) {
+    if (this.showroomActive) {
+      this.renderer.render(this.showroom.scene, this.camera);
+      return;
+    }
     if (!this.post) {
       this.renderer.render(this.scene, this.camera);
       return;
@@ -2062,7 +2156,7 @@ export class Game {
     if (this.photo) this.updateCamera(raw);
     else this.update(raw);
     this.render(raw);
-    this.drawMinimap();
+    if (!this.showroomActive) this.drawMinimap();
   };
 
   // ------------------------------------------------------------------ HUD
@@ -2397,7 +2491,12 @@ export class Game {
 
   dispose() {
     this.disposed = true;
+    this.setShowroom(false);
     cancelAnimationFrame(this.raf);
+    window.removeEventListener("pointerdown", this.onShowroomPointerDown);
+    window.removeEventListener("wheel", this.onShowroomWheel);
+    window.removeEventListener("pointermove", this.onShowroomPointerMove);
+    window.removeEventListener("pointerup", this.onShowroomPointerUp);
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.onBlur);
@@ -2409,6 +2508,7 @@ export class Game {
     // Collect the live scene before subsystem cleanup removes individual models.
     // This catches invisible traffic, race scenery and crew tags as well as static batches.
     disposeObjectTree(this.scene);
+    this.showroom.dispose();
     this.remotes.dispose();
     this.director.reset();
     this.race?.side.dispose();

@@ -1,20 +1,23 @@
 import { CARS } from "./vehicles";
 import { MISSIONS } from "./missions";
-import type { CarId, Difficulty, Mode, Quality, RunStats, Settings, TimeOfDay, Upgrades, Weather } from "./types";
+import {
+  RIM_COLORS, UPGRADE_COST, UPGRADE_KEYS, UPGRADE_LABEL, appearanceFromSettings, defaultAppearance,
+  canonicalUpgradeKey, normalizeAppearanceForBody, normalizeUpgrades, upgradeLevel, withUpgradeLevel, type UpgradeInput, type UpgradeKey,
+} from "./garage";
+import type { CarAppearance, CarId, Difficulty, Mode, Quality, RunStats, Settings, TimeOfDay, Upgrades, Weather } from "./types";
 
-export const UPGRADE_KEYS = ["engine", "speed", "handling", "brakes", "nitro"] as const;
-export const UPGRADE_LABEL: Record<keyof Upgrades, string> = { engine: "Engine", speed: "Gearbox", handling: "Handling", brakes: "Brakes", nitro: "Nitrous" };
-export const UPGRADE_COST = [1500, 3500, 6500, 10500];
-export const RIM_COLORS = ["#c4cad3", "#15171c", "#d6a935", "#f4f4f4", "#d42a3a", "#2a8bff"];
-
-const NO_UP: Upgrades = { engine: 0, speed: 0, handling: 0, brakes: 0, nitro: 0 };
+export { RIM_COLORS, UPGRADE_COST, UPGRADE_KEYS, UPGRADE_LABEL };
+export type { UpgradeKey };
 const STORE = "fugitive-coast-save-v2";
 const BACKUP_STORE = "fugitive-coast-save-v2-backup";
 const OLD_STORE = "fugitive-coast-save";
 const CAR_IDS = new Set<CarId>(["vesper", "kestrel", "brutus", "meridian", "bastion", "halcyon"]);
 
-interface CarSave { upgrades: Upgrades; color: string; rim: number; rimColor: string }
+interface CarSave { upgrades: Upgrades; color: string; rim: number; rimColor: string; appearance: CarAppearance }
 interface Prefs { mode: Mode; difficulty: Difficulty; timeOfDay: TimeOfDay; weather: Weather; traffic: number; policeRaces: boolean; quality: Quality; master: number; music: number; sfx: number; shake: number }
+export interface PurchaseRecord {
+  id: string; kind: "car" | "upgrade"; carId: CarId; key?: UpgradeKey; name: string; cost: number; at: number;
+}
 export interface CareerEventSave {
   attempts: number; wins: number; bestTime: number | null; bestScore: number; bestPosition: number; lastPlayed: number; lastResult: "won" | "lost" | null;
 }
@@ -31,7 +34,7 @@ export interface CareerSave {
 export interface SaveData {
   v: 2; name: string; cash: number; xp: number; reputation: number; sel: CarId; owned: CarId[]; cars: Partial<Record<CarId, CarSave>>; prefs: Prefs;
   stats: Record<string, number>; ach: Record<string, number>; rec: Record<string, number>; parts: string[]; found: string[]; best: number;
-  career: CareerSave; races: CareerRace[];
+  career: CareerSave; races: CareerRace[]; purchases: PurchaseRecord[];
 }
 export interface Notice { kind: "achievement" | "level" | "reward"; title: string; sub: string }
 
@@ -85,7 +88,7 @@ const defaults = (): SaveData => ({
     master: 0.9, music: 0.7, sfx: 0.9, shake: 1,
   },
   stats: {}, ach: {}, rec: {}, parts: [], found: [], best: 0,
-  career: emptyCareer(), races: [],
+  career: emptyCareer(), races: [], purchases: [],
 });
 
 const object = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
@@ -94,7 +97,7 @@ const nonNegative = (v: unknown, fallback = 0) => Math.max(0, number(v, fallback
 const stringList = (v: unknown) => Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string"))] : [];
 const choice = <T extends string>(v: unknown, values: readonly T[], fallback: T): T => values.includes(v as T) ? v as T : fallback;
 const clampNumber = (v: unknown, fallback: number, min: number, max: number) => Math.max(min, Math.min(max, number(v, fallback)));
-const SAVE_KEYS = ["v", "name", "cash", "xp", "reputation", "owned", "sel", "cars", "prefs", "stats", "ach", "rec", "parts", "found", "best", "career", "races", "rep"] as const;
+const SAVE_KEYS = ["v", "name", "cash", "xp", "reputation", "owned", "sel", "cars", "prefs", "stats", "ach", "rec", "parts", "found", "best", "career", "races", "purchases", "rep"] as const;
 const looksLikeSave = (value: unknown): boolean => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const save = value as Record<string, unknown>;
@@ -136,17 +139,37 @@ function normalizeCareer(value: unknown): CareerSave {
   };
 }
 
+function normalizePurchases(value: unknown): PurchaseRecord[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw, index) => {
+    const p = object(raw), carId = p.carId as CarId;
+    const kind: PurchaseRecord["kind"] | null = p.kind === "car" ? "car" : p.kind === "upgrade" ? "upgrade" : null;
+    if (!CAR_IDS.has(carId) || !kind) return [];
+    const key = UPGRADE_KEYS.includes(p.key as UpgradeKey) ? p.key as UpgradeKey : undefined;
+    return [{
+      id: typeof p.id === "string" && p.id ? p.id.slice(0, 100) : `purchase-${index}-${nonNegative(p.at)}`,
+      kind, carId, key, name: typeof p.name === "string" ? p.name.slice(0, 80) : carId,
+      cost: Math.floor(nonNegative(p.cost)), at: Math.floor(nonNegative(p.at)),
+    }];
+  }).slice(-100);
+}
+
 function normalizeSave(value: unknown, base: SaveData): SaveData {
   const s = object(value), owned = stringList(s.owned).filter((id): id is CarId => CAR_IDS.has(id as CarId));
   if (!owned.includes("vesper")) owned.unshift("vesper");
   const cars: SaveData["cars"] = {};
   for (const [id, raw] of Object.entries(object(s.cars))) {
     if (!CAR_IDS.has(id as CarId)) continue;
-    const c = object(raw), u = object(c.upgrades);
-    cars[id as CarId] = {
-      upgrades: { engine: Math.floor(clampNumber(u.engine, 0, 0, 4)), speed: Math.floor(clampNumber(u.speed, 0, 0, 4)), handling: Math.floor(clampNumber(u.handling, 0, 0, 4)), brakes: Math.floor(clampNumber(u.brakes, 0, 0, 4)), nitro: Math.floor(clampNumber(u.nitro, 0, 0, 4)) },
-      color: typeof c.color === "string" ? c.color.slice(0, 32) : CARS.find((car) => car.id === id)?.color ?? "#c3102f",
-      rim: Math.floor(clampNumber(c.rim, 0, 0, 99)), rimColor: typeof c.rimColor === "string" ? c.rimColor.slice(0, 32) : RIM_COLORS[0],
+    const carId = id as CarId, c = object(raw), spec = CARS.find((car) => car.id === carId) ?? CARS[0];
+    const fallback = defaultAppearance(spec);
+    const legacy = {
+      color: typeof c.color === "string" ? c.color : fallback.color,
+      rim: typeof c.rim === "number" ? c.rim : fallback.rim,
+      rimColor: typeof c.rimColor === "string" ? c.rimColor : fallback.rimColor,
+    };
+    const appearance = normalizeAppearanceForBody({ ...legacy, ...object(c.appearance) }, spec.body, fallback);
+    cars[carId] = {
+      upgrades: normalizeUpgrades(c.upgrades), color: appearance.color, rim: appearance.rim, rimColor: appearance.rimColor, appearance,
     };
   }
   const numeric = (v: unknown) => Object.fromEntries(Object.entries(object(v)).filter(([, n]) => typeof n === "number" && Number.isFinite(n)) as [string, number][]);
@@ -160,7 +183,7 @@ function normalizeSave(value: unknown, base: SaveData): SaveData {
     cash: nonNegative(s.cash, base.cash), xp: nonNegative(s.xp, base.xp), reputation: nonNegative(s.reputation, base.reputation), best: nonNegative(s.best, base.best),
     owned, sel: owned.includes(s.sel as CarId) ? s.sel as CarId : "vesper", cars, prefs: normalizePrefs(s.prefs, base.prefs),
     stats: { ...numeric(s.stats), level: levelFor(nonNegative(s.xp, base.xp)), carsOwned: owned.length, partsCount: stringList(s.parts).length, foundCount: stringList(s.found).length }, ach: numeric(s.ach), rec: numeric(s.rec), parts: stringList(s.parts), found: stringList(s.found),
-    career: normalizeCareer(s.career), races,
+    career: normalizeCareer(s.career), races, purchases: normalizePurchases(s.purchases),
   };
 }
 
@@ -268,21 +291,26 @@ export class Progress {
   // ------------------------------------------------------------------ settings bridge
   private look(id: CarId): CarSave {
     const spec = CARS.find((c) => c.id === id) ?? CARS[0];
-    return this.data.cars[id] ?? { upgrades: { ...NO_UP }, color: spec.color, rim: 0, rimColor: RIM_COLORS[0] };
+    const fallback = defaultAppearance(spec);
+    const saved = this.data.cars[id];
+    if (!saved) return { upgrades: normalizeUpgrades({}), color: fallback.color, rim: fallback.rim, rimColor: fallback.rimColor, appearance: fallback };
+    const appearance = normalizeAppearanceForBody(saved.appearance ?? { color: saved.color, rim: saved.rim, rimColor: saved.rimColor }, spec.body, fallback);
+    return { ...saved, upgrades: normalizeUpgrades(saved.upgrades), color: appearance.color, rim: appearance.rim, rimColor: appearance.rimColor, appearance };
   }
   settings(): Settings {
     const d = this.data, c = this.look(d.sel);
-    return { ...d.prefs, carId: d.sel, color: c.color, rim: c.rim, rimColor: c.rimColor, upgrades: { ...NO_UP, ...c.upgrades } };
+    return { ...d.prefs, carId: d.sel, color: c.color, rim: c.rim, rimColor: c.rimColor, appearance: { ...c.appearance }, upgrades: normalizeUpgrades(c.upgrades) };
   }
   /** Splits a Settings object coming from the UI back into preferences and the selected car's look. */
   update(s: Settings) {
     const d = this.data;
-    const { carId, color, rim, rimColor, upgrades: _u, ...prefs } = s;
-    void _u;
+    const { carId, color: _color, rim: _rim, rimColor: _rimColor, appearance: _appearance, upgrades: _u, ...prefs } = s;
+    void _color; void _rim; void _rimColor; void _appearance; void _u;
     d.prefs = { ...d.prefs, ...prefs };
     if (d.owned.includes(carId)) d.sel = carId;
-    const c = this.look(d.sel);
-    d.cars[d.sel] = { ...c, color, rim, rimColor };
+    const c = this.look(d.sel), spec = CARS.find((car) => car.id === d.sel) ?? CARS[0];
+    const appearance = normalizeAppearanceForBody(appearanceFromSettings(s), spec.body, defaultAppearance(spec));
+    d.cars[d.sel] = { ...c, color: appearance.color, rim: appearance.rim, rimColor: appearance.rimColor, appearance, upgrades: normalizeUpgrades(c.upgrades) };
     this.touch();
   }
   select(id: CarId) {
@@ -325,34 +353,79 @@ export class Progress {
     if (rival) return `Defeat ${rival[0].toUpperCase()}${rival.slice(1)}`;
     return null;
   }
+  private recordPurchase(kind: PurchaseRecord["kind"], carId: CarId, cost: number, key?: UpgradeKey) {
+    const spec = CARS.find((c) => c.id === carId);
+    const record: PurchaseRecord = {
+      id: `${kind}-${carId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      kind, carId, key, cost, at: Date.now(), name: kind === "car" ? spec?.name ?? carId : `${spec?.name ?? carId} ${UPGRADE_LABEL[key!] ?? key}`,
+    };
+    this.data.purchases = [...this.data.purchases, record].slice(-100);
+  }
   buyCar(id: CarId): string | null {
     const spec = CARS.find((c) => c.id === id);
     if (!spec) return "Unknown car";
-    if (this.owns(id)) return null;
+    if (this.owns(id)) return "Already owned";
     const locked = this.carLockReason(id);
     if (locked) return locked;
     if (this.data.cash < spec.price) return "Not enough cash";
+    // All checks happen before the first mutation: a failed purchase is atomic.
     this.data.cash -= spec.price;
     this.data.owned.push(id);
     this.data.sel = id;
+    this.recordPurchase("car", id, spec.price);
     this.stat("carsOwned", this.data.owned.length, "max");
     this.touch();
     return null;
   }
-  upgradeCost(id: CarId, key: keyof Upgrades) {
-    const lvl = this.look(id).upgrades[key] ?? 0;
+  upgradeCost(id: CarId, key: UpgradeInput) {
+    const canonical = canonicalUpgradeKey(key);
+    if (!UPGRADE_KEYS.includes(canonical)) return null;
+    const lvl = upgradeLevel(this.look(id).upgrades, canonical);
     return lvl >= 4 ? null : UPGRADE_COST[lvl];
   }
-  buyUpgrade(id: CarId, key: keyof Upgrades): string | null {
-    const cost = this.upgradeCost(id, key);
+  buyUpgrade(id: CarId, key: UpgradeInput): string | null {
+    if (!this.owns(id)) return "Purchase this car first";
+    const canonical = canonicalUpgradeKey(key);
+    if (!UPGRADE_KEYS.includes(canonical)) return "Unknown upgrade";
+    const cost = this.upgradeCost(id, canonical);
     if (cost === null) return "Already maxed";
     if (this.data.cash < cost) return "Not enough cash";
-    const c = this.look(id);
+    const c = this.look(id), current = upgradeLevel(c.upgrades, canonical);
+    const upgrades = withUpgradeLevel(c.upgrades, canonical, current + 1);
     this.data.cash -= cost;
-    this.data.cars[id] = { ...c, upgrades: { ...NO_UP, ...c.upgrades, [key]: (c.upgrades[key] ?? 0) + 1 } };
+    this.data.cars[id] = { ...c, upgrades };
+    this.recordPurchase("upgrade", id, cost, canonical);
     this.touch();
     return null;
   }
+
+  /** Sell a non-starter car without touching career events, XP, reputation or race history. */
+  sellCar(id: CarId): string | null {
+    const spec = CARS.find((c) => c.id === id);
+    if (!spec || id === "vesper") return "The starter car cannot be sold";
+    if (!this.owns(id)) return "You do not own this car";
+    if (this.data.owned.length <= 1) return "Keep at least one car";
+    // The refund is deliberately below the purchase price: repeated buy/sell
+    // cycles cannot be used to manufacture career currency.
+    const refund = Math.floor(spec.price * 0.35);
+    this.data.cash += refund;
+    this.data.owned = this.data.owned.filter((car) => car !== id);
+    delete this.data.cars[id];
+    if (this.data.sel === id) this.data.sel = "vesper";
+    this.stat("carsOwned", this.data.owned.length, "max");
+    this.touch();
+    return null;
+  }
+
+  /** Reset only garage look/upgrade records; career and ownership remain intact. */
+  resetCustomizations() {
+    for (const id of this.data.owned) {
+      const spec = CARS.find((car) => car.id === id) ?? CARS[0], appearance = defaultAppearance(spec);
+      this.data.cars[id] = { upgrades: normalizeUpgrades({}), color: appearance.color, rim: appearance.rim, rimColor: appearance.rimColor, appearance };
+    }
+    this.touch();
+  }
+  resetGarage() { this.resetCustomizations(); }
 
   addCash(n: number) {
     this.data.cash += Math.round(n);

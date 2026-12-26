@@ -1,7 +1,7 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Game } from "../game/engine";
-import { CARS, RIM_STYLES } from "../game/vehicles";
-import { ACHIEVEMENTS, RIM_COLORS, UPGRADE_KEYS, UPGRADE_LABEL, type Progress } from "../game/progress";
+import { CARS } from "../game/vehicles";
+import { ACHIEVEMENTS, type Progress } from "../game/progress";
 import { MEDAL_ICON, MEDAL_NAME, PART_SPOTS, medalFor } from "../game/activities";
 import type { CarId, Difficulty, Mode, Quality, Settings, TimeOfDay, Weather } from "../game/types";
 import { MAX_CREW, SLOT_COLORS, type Net } from "../net/net";
@@ -13,11 +13,12 @@ import { isUnlocked } from "../game/director";
 import { DISTRICT_NAMES, type District } from "../game/roads";
 import { CareerPanel } from "./Career";
 import { eventCompleted, eventRequirementText } from "../game/career";
+import { appearanceFromSettings } from "../game/garage";
+import { GaragePanel } from "./Garage";
 
 export type Page = "home" | "career" | "missions" | "race" | "modes" | "garage" | "challenges" | "achievements" | "crew" | "settings";
 export interface StartOpts { spawn?: { x: number; z: number; yaw: number }; mode?: Mode; mission?: string; navigate?: string }
 
-const PAINTS = ["#c3102f", "#ff5a1f", "#f0a400", "#1e9e5a", "#0b6fe0", "#7a3fd1", "#e9edf3", "#15171c", "#ff4fa3", "#12b8b0"];
 const MODES: { id: Mode; name: string; text: string; icon: string }[] = [
   { id: "freeroam", name: "Open World", text: "Explore Calder Bay freely. Patrols start a chase if you cause trouble.", icon: "🌴" },
   { id: "pursuit", name: "Manhunt", text: "Police on your tail from the start. Survive, escape, bank the bounty.", icon: "🚔" },
@@ -78,7 +79,7 @@ function CrewPanel({ net, name, settings }: { net: Net; name: string; settings: 
   useSyncExternalStore(net.subscribe, net.getVersion);
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
-  const profile = { name: name.trim() || "Driver", carId: settings.carId, color: settings.color };
+  const profile = { name: name.trim() || "Driver", carId: settings.carId, color: settings.color, appearance: appearanceFromSettings(settings) };
   const link = `${window.location.origin}${window.location.pathname}#join=${net.code}`;
   const copy = async (text: string) => {
     try {
@@ -160,9 +161,9 @@ function CrewPanel({ net, name, settings }: { net: Net; name: string; settings: 
 export function Menu({ game, progress, net, session, settings, page, muted, onPage, onChange, onPreview, onStart, onNewGame, onMute }: Props) {
   useSyncExternalStore(progress.subscribe, progress.getVersion);
   useSyncExternalStore(net.subscribe, net.getVersion);
-  const [msg, setMsg] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const [view, setView] = useState<CarId>(settings.carId);
+  useEffect(() => { game.setShowroom(page === "garage"); }, [game, page]);
+  useEffect(() => () => game.setShowroom(false), [game]);
   const d = progress.data;
   const lp = progress.levelProgress();
   const set = (p: Partial<Settings>) => onChange({ ...settings, ...p });
@@ -176,7 +177,6 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
   };
   const chip = "chip rounded-full px-3.5 py-1.5 text-xs font-semibold";
   const go = (p: Page) => {
-    setMsg("");
     setConfirm(false);
     if (p !== "garage") onPreview(null);
     onPage(p);
@@ -275,97 +275,10 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
     </>
   );
 
-  const view_ = CARS.find((c) => c.id === view) ?? CARS[0];
-  const owned = progress.owns(view_.id);
-  const selected = settings.carId === view_.id;
-  const viewLock = owned ? null : progress.carLockReason(view_.id);
-  const look = owned ? settings : { ...settings, upgrades: { engine: 0, speed: 0, handling: 0, brakes: 0, nitro: 0 } };
-  const stats: [string, number][] = [
-    ["Top speed", (view_.topSpeed * (1 + look.upgrades.speed * 0.035)) / 90],
-    ["Acceleration", (view_.accel * (1 + look.upgrades.engine * 0.06)) / 40],
-    ["Handling", (view_.handling * (1 + look.upgrades.handling * 0.05)) / 1.6],
-    ["Braking", (view_.brake * (1 + look.upgrades.brakes * 0.08)) / 1.5],
-    ["Nitro", (view_.nitro + look.upgrades.nitro * 0.1) / 1.6],
-  ];
-  const pickCar = (id: CarId) => {
-    setMsg("");
-    setView(id);
-    if (progress.owns(id)) {
-      progress.select(id);
-      onPreview(null);
-    } else onPreview(id);
-  };
   const garage = (
     <>
-      <Head title="Garage" sub={`${money(d.cash)} available • level ${lp.level}`} />
-      <Label>Vehicles</Label>
-      <div className="grid grid-cols-2 gap-2">
-        {CARS.map((c) => {
-          const own = progress.owns(c.id), lockReason = own ? null : progress.carLockReason(c.id), lock = !!lockReason;
-          return (
-            <button key={c.id} onClick={() => pickCar(c.id)}
-              className={`relative overflow-hidden rounded-2xl border p-3 text-left transition ${view === c.id ? "border-amber-400 bg-amber-400/10" : "border-white/10 bg-white/5 hover:border-white/30"} ${lock ? "opacity-60" : ""}`}>
-              <span className="absolute -right-4 -top-4 h-14 w-14 rounded-full opacity-60 blur-xl" style={{ background: c.color }} />
-              <p className="font-display text-base font-bold italic">{c.name}</p>
-              <p className="text-xs text-white/55">{own ? (settings.carId === c.id ? "✓ Selected" : "Owned") : lock ? `🔒 ${lockReason}` : money(c.price)}</p>
-            </button>
-          );
-        })}
-      </div>
-      <div className="mt-3 rounded-2xl bg-white/5 p-3">
-        <p className="font-display text-lg font-bold italic">{view_.name}</p>
-        <p className="mb-2 text-xs text-white/50">{view_.tagline}</p>
-        <div className="space-y-2">{stats.map(([l, v]) => <div key={l} className="flex items-center gap-3"><span className="w-24 text-xs text-white/60">{l}</span><Bar v={v} /></div>)}</div>
-        {!owned && (
-          <button
-            disabled={!!viewLock}
-            onClick={() => { const err = progress.buyCar(view_.id); setMsg(err ?? `${view_.name} is yours!`); if (!err) onPreview(null); }}
-            className="mt-3 w-full rounded-xl bg-gradient-to-r from-amber-400 to-rose-500 py-2.5 font-display text-lg font-bold italic text-slate-950 disabled:from-slate-600 disabled:to-slate-600 disabled:text-white/60"
-          >
-            {viewLock ? viewLock : `Buy for ${money(view_.price)}`}
-          </button>
-        )}
-        {msg && <p className="mt-2 text-center text-sm text-amber-200">{msg}</p>}
-      </div>
-      {owned && selected && (
-        <>
-          <Label>Paint</Label>
-          <div className="flex flex-wrap gap-2">
-            {PAINTS.map((c) => (
-              <button key={c} aria-label={`Paint ${c}`} onClick={() => set({ color: c })}
-                className={`h-8 w-8 rounded-full border border-white/20 transition ${settings.color === c ? "scale-110 ring-2 ring-amber-300 ring-offset-2 ring-offset-slate-900" : "hover:scale-110"}`} style={{ background: c }} />
-            ))}
-          </div>
-          <Label>Wheels</Label>
-          <div className="grid grid-cols-4 gap-1.5">
-            {RIM_STYLES.map((n, i) => (
-              <button key={n} onClick={() => set({ rim: i })} className={`rounded-lg py-2 font-display text-xs font-semibold ${settings.rim === i ? "bg-amber-400 text-slate-950" : "bg-white/8 hover:bg-white/15"}`}>{n}</button>
-            ))}
-          </div>
-          <div className="mt-2 flex gap-2">
-            {RIM_COLORS.map((c) => (
-              <button key={c} aria-label={`Rim ${c}`} onClick={() => set({ rimColor: c })}
-                className={`h-7 w-7 rounded-full border border-white/25 ${settings.rimColor === c ? "ring-2 ring-amber-300 ring-offset-2 ring-offset-slate-900" : ""}`} style={{ background: c }} />
-            ))}
-          </div>
-          <Label>Performance upgrades</Label>
-          <div className="space-y-1.5">
-            {UPGRADE_KEYS.map((k) => {
-              const lvl = settings.upgrades[k], cost = progress.upgradeCost(settings.carId, k);
-              return (
-                <div key={k} className="flex items-center gap-3">
-                  <span className="w-20 font-display text-sm font-semibold">{UPGRADE_LABEL[k]}</span>
-                  <div className="flex flex-1 gap-1">{[0, 1, 2, 3].map((i) => <span key={i} className={`h-2 flex-1 -skew-x-12 rounded-sm ${i < lvl ? "bg-teal-300" : "bg-white/12"}`} />)}</div>
-                  <button disabled={cost === null || d.cash < cost} onClick={() => setMsg(progress.buyUpgrade(settings.carId, k) ?? `${UPGRADE_LABEL[k]} upgraded`)}
-                    className="w-24 rounded-lg bg-white/10 py-1.5 font-display text-xs font-bold text-amber-300 transition hover:bg-white/20 disabled:text-white/30 disabled:hover:bg-white/10">
-                    {cost === null ? "MAXED" : money(cost)}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
+      <Head title="Garage 2.0" sub={`${money(d.cash)} available • level ${lp.level}`} />
+      <GaragePanel progress={progress} settings={settings} onChange={onChange} onPreview={onPreview} onDrive={() => onStart({ mode: "freeroam" })} />
     </>
   );
 

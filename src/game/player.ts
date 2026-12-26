@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import type { CarFactory, CarModel } from "./vehicles";
 import type { City, Surface } from "./city";
-import type { CarSpec, Input, Upgrades } from "./types";
+import type { CarAppearance, CarSpec, Input, Upgrades } from "./types";
+import { defaultAppearance, normalizeAppearanceForBody, normalizeUpgrades, performanceStats } from "./garage";
 import type { Hit } from "./collision";
 import { radialTex } from "./textures";
 
@@ -13,7 +14,7 @@ const lerp = THREE.MathUtils.lerp;
 const WHEELBASE = 2.85;
 const FIXED_STEP = 1 / 60;
 const wrapAngle = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle));
-export const NO_UPGRADES: Upgrades = { engine: 0, speed: 0, handling: 0, brakes: 0, nitro: 0 };
+export const NO_UPGRADES: Upgrades = { engine: 0, speed: 0, handling: 0, brakes: 0, nitro: 0, transmission: 0, suspension: 0, tyres: 0 };
 
 /**
  * V2 arcade vehicle model.
@@ -73,19 +74,24 @@ export class Player {
     parent.add(this.under);
   }
 
-  setCar(factory: CarFactory, spec: CarSpec, color: string, upgrades: Upgrades, rim?: RimLook) {
+  setCar(factory: CarFactory, spec: CarSpec, color: string, upgrades: Upgrades, rim?: RimLook, appearance?: CarAppearance) {
     this.model?.dispose();
     this.spec = spec;
-    this.upgrades = { ...NO_UPGRADES, ...upgrades };
+    this.upgrades = normalizeUpgrades({ ...NO_UPGRADES, ...upgrades });
+    const safeColor = /^#[0-9a-f]{6}$/i.test(color) ? color : spec.color;
+    const look = normalizeAppearanceForBody({
+      ...defaultAppearance(spec), color: safeColor, rim: rim?.style ?? 0, rimColor: rim?.color ?? defaultAppearance(spec).rimColor,
+      ...appearance,
+    }, spec.body, { ...defaultAppearance(spec), color: safeColor });
     this.accumulator = 0;
     this.handbrakeS = 0;
     this.handbrakeDown = false;
     this.driftDirection = 0;
     this.driftRecovery = false;
     this.drifting = false;
-    this.model = factory.build(spec.body, new THREE.Color(color).getHex(), { plate: "NO LIMIT", rimStyle: rim?.style, rimColor: rim?.color });
+    this.model = factory.build(spec.body, new THREE.Color(look.color).getHex(), { plate: "NO LIMIT", appearance: look });
     this.root.add(this.model.root);
-    const neon = new THREE.Color(color);
+    const neon = new THREE.Color(look.color);
     const hsl = { h: 0, s: 0, l: 0 };
     neon.getHSL(hsl);
     if (hsl.s < 0.25) neon.set(0x35d8ff);
@@ -132,7 +138,7 @@ export class Player {
     return this.accelSmooth;
   }
   get topSpeed() {
-    return this.spec.topSpeed * (1 + this.upgrades.speed * 0.035);
+    return performanceStats(this.spec, this.upgrades).topSpeed;
   }
 
   update(dt: number, input: Input, city: City, wet: number, controlled: boolean): DriveEvents {
@@ -173,10 +179,11 @@ export class Player {
     this.tires = Math.max(0, this.tires - dt);
     const flat = this.tires > 0;
     const up = this.upgrades;
+    const stats = performanceStats(this.spec, up);
     const top = this.topSpeed * (flat ? 0.55 : 1) * (this.offroad ? 0.7 : 1);
-    const accel = this.spec.accel * 0.5 * (1 + up.engine * 0.06);
-    const brakePower = 32 * this.spec.brake * (1 + up.brakes * 0.08);
-    const handling = this.spec.handling * (1 + up.handling * 0.05);
+    const accel = stats.accel;
+    const brakePower = stats.brake;
+    const handling = stats.handling;
     const surf = (1 - wet * 0.22) * (this.offroad ? 0.7 : 1) * (flat ? 0.6 : 1);
     this.nitroOn = inp.nitro && !inp.handbrake && this.nitro > 0.5 && !this.airborne && vF > -1;
     this.braking = inp.brake && vF > 1;
@@ -198,7 +205,7 @@ export class Player {
       // acceleration or used to create energy.
       const speedNow = Math.hypot(vF, vR);
       const cap = this.nitroOn ? top * 1.18 : top;
-      const aLatNow = 26 * handling * surf * Math.sqrt(this.spec.grip) * (1 + 0.35 * Math.exp(-speedNow / 25));
+      const aLatNow = 26 * handling * surf * Math.sqrt(stats.grip) * (1 + 0.35 * Math.exp(-speedNow / 25));
       const used = clamp(Math.abs(this.yawRate * speedNow) / aLatNow, 0, 1);
       const traction = 1 - 0.55 * used * used * (1 - 0.45 * this.driftBlend);
       if (inp.brake) {
@@ -261,7 +268,7 @@ export class Player {
         && !this.driftRecovery && (this.drifting || this.handbrakeS > 0.04);
 
       // ---------------------------------------------------------- yaw and drift
-      const aLat = 26 * handling * surf * Math.sqrt(this.spec.grip) * (1 + 0.35 * Math.exp(-speedNow / 25));
+      const aLat = 26 * handling * surf * Math.sqrt(stats.grip) * (1 + 0.35 * Math.exp(-speedNow / 25));
       const yawLimit = aLat / Math.max(speedNow, 5);
       let wTarget = (vF / WHEELBASE) * Math.tan(this.wheel);
       wTarget = clamp(wTarget, -yawLimit, yawLimit);
@@ -302,8 +309,8 @@ export class Player {
       wTarget = clamp(wTarget, -yawCeiling, yawCeiling);
       if (vF > 0 && speedNow > 6 && intentionalDrift && !countering && driftAuthority > 0.01) {
         const slipGrip = powerSlide
-          ? lerp((9 + 5 * this.spec.grip) / Math.sqrt(this.spec.mass) * surf, (1.35 / this.spec.drift) * surf, this.driftBlend)
-          : lerp((9 + 5 * this.spec.grip) / Math.sqrt(this.spec.mass) * surf, (1.55 / this.spec.drift) * surf, this.handbrakeS);
+          ? lerp((9 + 5 * stats.grip) / Math.sqrt(this.spec.mass) * surf, (1.35 / this.spec.drift) * surf, this.driftBlend)
+          : lerp((9 + 5 * stats.grip) / Math.sqrt(this.spec.mass) * surf, (1.55 / this.spec.drift) * surf, this.handbrakeS);
         const slipYawTarget = slipGrip * betaBefore + (targetBeta - betaBefore) * 4.5;
         wTarget = lerp(wTarget, clamp(slipYawTarget, -yawCeiling, yawCeiling), driftAuthority);
       }
@@ -328,7 +335,7 @@ export class Player {
       const currentHeading = Math.atan2(this.vx, this.vz);
       const headingError = wrapAngle(desiredHeading - currentHeading);
       const absError = Math.abs(headingError);
-      const gripBase = (9 + 5 * this.spec.grip) / Math.sqrt(this.spec.mass);
+      const gripBase = (9 + 5 * stats.grip) / Math.sqrt(this.spec.mass);
       const normalGrip = gripBase * surf;
       let grip = normalGrip;
       if (this.handbrakeS > 0.001) grip = lerp(grip, (1.55 / this.spec.drift) * surf, this.handbrakeS);
@@ -500,6 +507,11 @@ export class Player {
     this.model!.spin(vF * dt, clamp(this.wheel, -0.55, 0.55));
     this.model!.setBrake(inp.brake || (controlled && inp.handbrake));
     return ev;
+  }
+
+  /** Restore the gameplay transform after a showroom or preview temporarily reparents the model. */
+  syncModel() {
+    this.place();
   }
 
   private place() {

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { loadImages } from "./game/assets";
 import { Game } from "./game/engine";
-import { Progress, RIM_COLORS } from "./game/progress";
+import { Progress } from "./game/progress";
 import { CARS } from "./game/vehicles";
+import { appearanceFromSettings, defaultAppearance } from "./game/garage";
+import { NO_UPGRADES } from "./game/player";
 import type { CarId, HudState, RunStats, Settings, Toast } from "./game/types";
 import { Net, type StartInfo } from "./net/net";
 import { RaceSession, type RaceInfo } from "./net/race";
@@ -12,6 +14,9 @@ import { RaceResults } from "./ui/Race";
 import { Loading, Pause, Results, Splash, Toasts } from "./ui/Screens";
 
 const inviteCode = () => /join=([A-Za-z0-9]{5})/.exec(window.location.hash)?.[1]?.toUpperCase() ?? null;
+const driverProfile = (name: string, settings: Settings) => ({
+  name: name.trim() || "Driver", carId: settings.carId, color: settings.color, appearance: appearanceFromSettings(settings),
+});
 type Screen = "splash" | "menu" | "game" | "results";
 
 export default function App() {
@@ -31,6 +36,7 @@ export default function App() {
   // settings only change identity when their content changes, so progress updates mid-run never reset the world
   const key = JSON.stringify(progress.settings());
   const settings = useMemo<Settings>(() => JSON.parse(key), [key]);
+  const profileAppearanceKey = JSON.stringify(appearanceFromSettings(settings));
 
   const [game, setGame] = useState<Game | null>(null);
   const [progressPct, setProgressPct] = useState(0);
@@ -109,7 +115,8 @@ export default function App() {
   const engineSettings = useMemo<Settings>(() => {
     if (!preview) return settings;
     const spec = CARS.find((c) => c.id === preview) ?? CARS[0];
-    return { ...settings, carId: preview, color: spec.color, rim: 0, rimColor: RIM_COLORS[0], upgrades: { engine: 0, speed: 0, handling: 0, brakes: 0, nitro: 0 } };
+    const stock = defaultAppearance(spec);
+    return { ...settings, carId: preview, color: stock.color, rim: stock.rim, rimColor: stock.rimColor, appearance: stock, upgrades: { ...NO_UPGRADES } };
   }, [settings, preview]);
 
   useEffect(() => {
@@ -118,8 +125,8 @@ export default function App() {
 
   // keep everyone's view of our car / name up to date
   useEffect(() => {
-    if (crew.online) crew.updateProfile({ name: progress.data.name.trim() || "Driver", carId: settings.carId, color: settings.color });
-  }, [crew, progress, crew.status, settings.carId, settings.color, progress.data.name]);
+    if (crew.online) crew.updateProfile(driverProfile(progress.data.name, settings));
+  }, [crew, progress, crew.status, settings.carId, settings.color, profileAppearanceKey, progress.data.name]);
 
   useEffect(() => {
     if (!game || screen !== "game") return;
@@ -271,7 +278,7 @@ export default function App() {
     if (code) {
       pendingJoin.current = null;
       setPage("crew");
-      void crew.join(code, { name: progress.data.name.trim() || "Driver", carId: settingsRef.current.carId, color: settingsRef.current.color });
+      void crew.join(code, driverProfile(progress.data.name, settingsRef.current));
       history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   }, [game, crew, progress]);

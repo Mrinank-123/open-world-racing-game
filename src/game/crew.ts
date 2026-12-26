@@ -3,6 +3,7 @@ import type { CarFactory, CarModel } from "./vehicles";
 import { CARS } from "./vehicles";
 import { SLOT_COLORS, type CrewPlayer, type Net } from "../net/net";
 import { canvas2d, canvasTex } from "./textures";
+import { defaultAppearance, normalizeAppearanceForBody } from "./garage";
 
 export interface RemoteInfo { /** false once the driver has finished or left the track */ solid: boolean; id: string; name: string; color: string; x: number; z: number; y: number; yaw: number; vx: number; vz: number; speed: number }
 
@@ -11,6 +12,12 @@ interface Remote extends RemoteInfo {
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+function remoteAppearance(p: CrewPlayer) {
+  const spec = CARS.find((c) => c.id === p.carId) ?? CARS[0];
+  const fallback = { ...defaultAppearance(spec), color: p.color };
+  return normalizeAppearanceForBody(p.appearance ?? { color: p.color }, spec.body, fallback);
+}
 
 function makeTag(name: string, color: string) {
   const [c, ctx] = canvas2d(320, 80);
@@ -59,7 +66,8 @@ export class RemoteCars {
 
   private spawn(p: CrewPlayer): Remote {
     const spec = CARS.find((c) => c.id === p.carId) ?? CARS[0];
-    const model = this.factory.build(spec.body, new THREE.Color(p.color).getHex(), { plate: p.name.toUpperCase().slice(0, 8) });
+    const appearance = remoteAppearance(p);
+    const model = this.factory.build(spec.body, new THREE.Color(appearance.color).getHex(), { plate: p.name.toUpperCase().slice(0, 8), appearance });
     model.root.rotation.order = "YXZ";
     this.scene.add(model.root);
     const color = SLOT_COLORS[p.slot % SLOT_COLORS.length];
@@ -68,7 +76,7 @@ export class RemoteCars {
     tag.renderOrder = 20;
     tag.scale.set(4.4, 1.1, 1);
     this.scene.add(tag);
-    return { solid: true, id: p.id, name: p.name, color, x: 0, z: 0, y: 0, yaw: 0, vx: 0, vz: 0, speed: 0, model, tag, tagTex, sig: `${p.carId}|${p.color}|${p.name}|${p.slot}`, shown: false };
+    return { solid: true, id: p.id, name: p.name, color, x: 0, z: 0, y: 0, yaw: 0, vx: 0, vz: 0, speed: 0, model, tag, tagTex, sig: `${p.carId}|${JSON.stringify(appearance)}|${p.name}|${p.slot}`, shown: false };
   }
 
   private free(r: Remote) {
@@ -89,7 +97,7 @@ export class RemoteCars {
     }
     this.ghostPos.length = 0;
     for (const p of live) {
-      const sig = `${p.carId}|${p.color}|${p.name}|${p.slot}`;
+      const sig = `${p.carId}|${JSON.stringify(remoteAppearance(p))}|${p.name}|${p.slot}`;
       let r = this.cars.get(p.id);
       if (r && r.sig !== sig) {
         this.free(r);

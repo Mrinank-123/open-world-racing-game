@@ -44,10 +44,32 @@ export interface CarSpec {
   unlockRivals?: string[];
 }
 
-export interface Upgrades { engine: number; speed: number; handling: number; brakes: number; nitro: number }
+export type PaintFinish = "solid" | "metallic" | "pearl" | "matte";
+export type WheelFinish = "chrome" | "satin" | "black" | "gold";
+export type BodyModId = "stock" | "splitter" | "skirts" | "wing";
+export type DecalId = "none" | "stripe" | "flame" | "number";
+
+export interface CarAppearance {
+  color: string;
+  finish: PaintFinish;
+  rim: number;
+  rimColor: string;
+  rimFinish: WheelFinish;
+  bodyMod: BodyModId;
+  decal: DecalId;
+}
+
+/** The first five fields are the original save format. New fields are optional
+ * so older callers can still construct a Settings object; all are normalised on load. */
+export interface Upgrades {
+  engine: number; speed: number; handling: number; brakes: number; nitro: number;
+  transmission?: number; suspension?: number; tyres?: number;
+}
 
 export interface Settings {
   carId: CarId;
+  /** New shared appearance record; legacy fields remain for save/peer compatibility. */
+  appearance?: CarAppearance;
   color: string;
   mode: Mode;
   difficulty: Difficulty;
