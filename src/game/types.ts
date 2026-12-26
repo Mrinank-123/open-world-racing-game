@@ -8,6 +8,7 @@ export type Difficulty = "rookie" | "pro" | "legend";
 export type CarId = "vesper" | "kestrel" | "brutus" | "meridian" | "bastion" | "halcyon";
 export type BodyStyle = "coupe" | "hatch" | "muscle" | "super" | "sedan" | "suv" | "van";
 export type Tone = "gold" | "red" | "cyan" | "green" | "white";
+export type PursuitState = "none" | "chase" | "searching" | "cooldown" | "escape";
 export type GamePhase = "menu" | "countdown" | "playing" | "arrest" | "wreck" | "over";
 export type RunResult = "arrested" | "totaled" | "finished" | "timeout" | "mission" | "race";
 export interface RaceRow { id: string; name: string; color: string; me: boolean; lap: number; status: string; gap: string }
@@ -17,7 +18,10 @@ export interface RaceHud {
   map: string; mapW: number; mapH: number; dots: { x: number; y: number; color: string; me: boolean }[]; gate: [number, number];
 }
 export interface MissionHud { brief: string; kind: string; title: string; icon: string; line: string; value: string; bar: number | null; danger: boolean }
-export interface MissionResult { id: string; name: string; kind: string; won: boolean; detail: string; cash: number; time: number; best: number | null; newBest: boolean; first: boolean }
+export interface MissionResult {
+  id: string; name: string; kind: string; won: boolean; detail: string; cash: number; time: number; best: number | null; newBest: boolean; first: boolean;
+  reputation?: number; position?: number; rivalDefeated?: string[]; unlockedCar?: CarId; milestones?: string[];
+}
 
 export interface CarSpec {
   id: CarId;
@@ -35,6 +39,9 @@ export interface CarSpec {
   color: string;
   price: number;
   level: number;
+  /** Career-only unlocks; handling and performance values remain unchanged. */
+  unlockEvents?: string[];
+  unlockRivals?: string[];
 }
 
 export interface Upgrades { engine: number; speed: number; handling: number; brakes: number; nitro: number }
@@ -47,6 +54,8 @@ export interface Settings {
   timeOfDay: TimeOfDay;
   weather: Weather;
   traffic: number;
+  /** Optional ambient pressure in ordinary street races; scripted pursuits always override it. */
+  policeRaces: boolean;
   quality: Quality;
   upgrades: Upgrades;
   rim: number;
@@ -85,7 +94,9 @@ export interface HudState {
   gear: number;
   heat: number;
   stars: number;
-  pursuit: "none" | "chase" | "cooldown";
+  pursuit: PursuitState;
+  /** 0..1 search or escape progress, depending on the current pursuit state. */
+  pursuitProgress: number;
   cooldown: number;
   bounty: number;
   cash: number;
@@ -159,4 +170,8 @@ export interface RunStats {
   smashed: number;
   escapes: number;
   topStars: number;
+  /** Police rewards are claimed once per UTC day; these fields carry that bonus into the result screen. */
+  bonusXp?: number;
+  bonusReputation?: number;
+  position?: number;
 }

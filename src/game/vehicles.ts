@@ -8,10 +8,10 @@ import { disposeResources, materialTextures } from "./resources";
 export const CARS: CarSpec[] = [
   { id: "vesper", name: "Vesper S6", tagline: "Balanced all-rounder", body: "coupe", topSpeed: 62, accel: 24, handling: 1.05, nitro: 0.9, brake: 1.0, mass: 1.0, grip: 1.0, drift: 1.0, color: "#c3102f", price: 0, level: 1 },
   { id: "kestrel", name: "Kestrel RS", tagline: "Grippy, darts into corners", body: "hatch", topSpeed: 57, accel: 26, handling: 1.25, nitro: 0.8, brake: 1.1, mass: 0.85, grip: 1.14, drift: 0.85, color: "#0b6fe0", price: 5500, level: 2 },
-  { id: "brutus", name: "Brutus V8", tagline: "Loose tail, born to drift", body: "muscle", topSpeed: 68, accel: 29, handling: 1.0, nitro: 1.1, brake: 0.9, mass: 1.25, grip: 0.9, drift: 1.35, color: "#f0a400", price: 9000, level: 4 },
-  { id: "meridian", name: "Meridian R", tagline: "Composed, strong brakes", body: "sedan", topSpeed: 64, accel: 25, handling: 1.12, nitro: 1.0, brake: 1.15, mass: 1.1, grip: 1.05, drift: 1.0, color: "#1e9e5a", price: 12000, level: 6 },
-  { id: "bastion", name: "Bastion X", tagline: "Heavy, planted, shoves cops", body: "suv", topSpeed: 58, accel: 23, handling: 1.0, nitro: 0.9, brake: 1.2, mass: 1.6, grip: 0.95, drift: 0.72, color: "#7a3fd1", price: 15000, level: 8 },
-  { id: "halcyon", name: "Halcyon GT", tagline: "Fastest and very sharp", body: "super", topSpeed: 78, accel: 33, handling: 1.14, nitro: 1.2, brake: 1.1, mass: 0.95, grip: 1.18, drift: 0.9, color: "#e9edf3", price: 42000, level: 10 },
+  { id: "brutus", name: "Brutus V8", tagline: "Loose tail, born to drift", body: "muscle", topSpeed: 68, accel: 29, handling: 1.0, nitro: 1.1, brake: 0.9, mass: 1.25, grip: 0.9, drift: 1.35, color: "#f0a400", price: 9000, level: 4, unlockEvents: ["downtown-drift"] },
+  { id: "meridian", name: "Meridian R", tagline: "Composed, strong brakes", body: "sedan", topSpeed: 64, accel: 25, handling: 1.12, nitro: 1.0, brake: 1.15, mass: 1.1, grip: 1.05, drift: 1.0, color: "#1e9e5a", price: 12000, level: 6, unlockRivals: ["vega"] },
+  { id: "bastion", name: "Bastion X", tagline: "Heavy, planted, shoves cops", body: "suv", topSpeed: 58, accel: 23, handling: 1.0, nitro: 0.9, brake: 1.2, mass: 1.6, grip: 0.95, drift: 0.72, color: "#7a3fd1", price: 15000, level: 8, unlockRivals: ["atlas"] },
+  { id: "halcyon", name: "Halcyon GT", tagline: "Fastest and very sharp", body: "super", topSpeed: 78, accel: 33, handling: 1.14, nitro: 1.2, brake: 1.1, mass: 0.95, grip: 1.18, drift: 0.9, color: "#e9edf3", price: 42000, level: 10, unlockRivals: ["sable"] },
 ];
 
 type Pt = [number, number];

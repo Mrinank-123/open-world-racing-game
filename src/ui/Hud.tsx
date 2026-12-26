@@ -275,7 +275,11 @@ export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause
   if (hud.race) return <RaceView hud={hud} game={game} onPause={onPause} touch={touch} lines={lines} />;
 
   const chasing = hud.pursuit === "chase";
-  const status = hud.pursuit === "chase" ? "IN PURSUIT" : hud.pursuit === "cooldown" ? "EVADING" : hud.stars ? "WANTED" : "CLEAN";
+  const status = hud.pursuit === "chase" ? "IN PURSUIT"
+    : hud.pursuit === "searching" ? "SEARCHING"
+    : hud.pursuit === "cooldown" ? "HEAT COOLING"
+    : hud.pursuit === "escape" ? "ESCAPED"
+    : hud.stars ? "WANTED" : "CLEAN";
   const ending = hud.phase === "arrest" || hud.phase === "wreck";
   const icon = "chip pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full text-sm transition hover:bg-white/20";
 
@@ -305,17 +309,20 @@ export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause
             </div>
             <div className="mt-1.5 flex items-center gap-3">
               <div className="min-w-0 flex-1">
-                <p className={`font-display text-sm font-bold italic tracking-wider sm:text-lg ${hud.hidden ? "text-cyan-300" : chasing ? "text-rose-400" : hud.pursuit === "cooldown" ? "text-cyan-300" : hud.grace > 0 && !hud.stars ? "text-emerald-300" : "text-white/75"}`}>
+                <p className={`font-display text-sm font-bold italic tracking-wider sm:text-lg ${hud.pursuit === "escape" ? "text-emerald-300" : hud.hidden ? "text-cyan-300" : chasing ? "text-rose-400" : hud.pursuit === "searching" || hud.pursuit === "cooldown" ? "text-cyan-300" : hud.grace > 0 && !hud.stars ? "text-emerald-300" : "text-white/75"}`}>
                   {hud.hidden ? "HIDDEN" : hud.grace > 0 && !hud.stars ? `COOLDOWN ${Math.floor(hud.grace / 60)}:${String(hud.grace % 60).padStart(2, "0")}` : status}
                 </p>
-                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/50">
-                  {hud.pursuit === "cooldown" ? (
-                    <div className="h-full bg-cyan-300" style={{ width: `${hud.cooldown * 100}%` }} />
-                  ) : (
-                    <div className="h-full bg-gradient-to-r from-amber-300 to-rose-600" style={{ width: `${hud.heat}%` }} />
-                  )}
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/50" title={`Heat ${Math.round(hud.heat)}%`}>
+                  <div className="h-full bg-gradient-to-r from-amber-300 to-rose-600" style={{ width: `${hud.heat}%` }} />
                 </div>
-                {hud.pursuit === "cooldown" && <p className="mt-1 text-[10px] font-bold tracking-[0.2em] text-cyan-200">ESCAPING — STAY OUT OF SIGHT</p>}
+                {(hud.pursuit === "searching" || hud.pursuit === "cooldown" || hud.pursuit === "escape") && (
+                  <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/50">
+                    <div className={`h-full ${hud.pursuit === "escape" ? "bg-emerald-300" : "bg-cyan-300"}`} style={{ width: `${(hud.pursuit === "escape" ? 1 : hud.pursuitProgress) * 100}%` }} />
+                  </div>
+                )}
+                {hud.pursuit === "searching" && <p className="mt-1 text-[10px] font-bold tracking-[0.16em] text-cyan-200">SEARCHING LAST KNOWN POSITION</p>}
+                {hud.pursuit === "cooldown" && <p className="mt-1 text-[10px] font-bold tracking-[0.16em] text-cyan-200">ESCAPE PROGRESS — STAY OUT OF SIGHT</p>}
+                {hud.pursuit === "escape" && <p className="mt-1 text-[10px] font-bold tracking-[0.16em] text-emerald-300">ESCAPE CONFIRMED — BOUNTY BANKED</p>}
                 {hud.bounty > 0 && <p className="mt-1.5 font-display text-sm font-bold tabular-nums text-amber-300">BOUNTY {money(hud.bounty)}</p>}
               </div>
               {hud.copDist >= 0 && <Radar angle={hud.copAngle} dist={hud.copDist} />}

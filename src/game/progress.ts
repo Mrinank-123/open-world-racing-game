@@ -1,4 +1,5 @@
 import { CARS } from "./vehicles";
+import { MISSIONS } from "./missions";
 import type { CarId, Difficulty, Mode, Quality, RunStats, Settings, TimeOfDay, Upgrades, Weather } from "./types";
 
 export const UPGRADE_KEYS = ["engine", "speed", "handling", "brakes", "nitro"] as const;
@@ -8,13 +9,29 @@ export const RIM_COLORS = ["#c4cad3", "#15171c", "#d6a935", "#f4f4f4", "#d42a3a"
 
 const NO_UP: Upgrades = { engine: 0, speed: 0, handling: 0, brakes: 0, nitro: 0 };
 const STORE = "fugitive-coast-save-v2";
+const BACKUP_STORE = "fugitive-coast-save-v2-backup";
 const OLD_STORE = "fugitive-coast-save";
+const CAR_IDS = new Set<CarId>(["vesper", "kestrel", "brutus", "meridian", "bastion", "halcyon"]);
 
 interface CarSave { upgrades: Upgrades; color: string; rim: number; rimColor: string }
-interface Prefs { mode: Mode; difficulty: Difficulty; timeOfDay: TimeOfDay; weather: Weather; traffic: number; quality: Quality; master: number; music: number; sfx: number; shake: number }
+interface Prefs { mode: Mode; difficulty: Difficulty; timeOfDay: TimeOfDay; weather: Weather; traffic: number; policeRaces: boolean; quality: Quality; master: number; music: number; sfx: number; shake: number }
+export interface CareerEventSave {
+  attempts: number; wins: number; bestTime: number | null; bestScore: number; bestPosition: number; lastPlayed: number; lastResult: "won" | "lost" | null;
+}
+export interface RivalSave { defeated: boolean; wins: number; losses: number; reputation: number }
+export interface CareerRace {
+  id: string; eventId: string; name: string; kind: string; won: boolean; position: number; time: number; score: number;
+  cash: number; reputation: number; carId: CarId; at: number; rivals: string[];
+}
+export interface CareerSave {
+  events: Record<string, CareerEventSave>; rivals: Record<string, RivalSave>; milestones: string[];
+  /** One paid police escape per UTC day prevents repeat-farming without hiding later escapes. */
+  policeDay: string; policeEscapes: number;
+}
 export interface SaveData {
-  v: 2; name: string; cash: number; xp: number; sel: CarId; owned: CarId[]; cars: Partial<Record<CarId, CarSave>>; prefs: Prefs;
+  v: 2; name: string; cash: number; xp: number; reputation: number; sel: CarId; owned: CarId[]; cars: Partial<Record<CarId, CarSave>>; prefs: Prefs;
   stats: Record<string, number>; ach: Record<string, number>; rec: Record<string, number>; parts: string[]; found: string[]; best: number;
+  career: CareerSave; races: CareerRace[];
 }
 export interface Notice { kind: "achievement" | "level" | "reward"; title: string; sub: string }
 
@@ -59,15 +76,93 @@ export const levelFor = (xp: number) => {
   return l;
 };
 
+const emptyCareer = (): CareerSave => ({ events: {}, rivals: {}, milestones: [], policeDay: "", policeEscapes: 0 });
 const defaults = (): SaveData => ({
-  v: 2, name: `Driver${100 + Math.floor(Math.random() * 900)}`, cash: 2500, xp: 0, sel: "vesper", owned: ["vesper"], cars: {},
+  v: 2, name: `Driver${100 + Math.floor(Math.random() * 900)}`, cash: 2500, xp: 0, reputation: 0, sel: "vesper", owned: ["vesper"], cars: {},
   prefs: {
-    mode: "freeroam", difficulty: "pro", timeOfDay: "golden", weather: "clear", traffic: 0.5,
+    mode: "freeroam", difficulty: "pro", timeOfDay: "golden", weather: "clear", traffic: 0.5, policeRaces: false,
     quality: typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? "low" : (navigator.hardwareConcurrency || 4) >= 8 ? "high" : "medium",
     master: 0.9, music: 0.7, sfx: 0.9, shake: 1,
   },
   stats: {}, ach: {}, rec: {}, parts: [], found: [], best: 0,
+  career: emptyCareer(), races: [],
 });
+
+const object = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
+const number = (v: unknown, fallback = 0) => typeof v === "number" && Number.isFinite(v) ? v : fallback;
+const nonNegative = (v: unknown, fallback = 0) => Math.max(0, number(v, fallback));
+const stringList = (v: unknown) => Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string"))] : [];
+const choice = <T extends string>(v: unknown, values: readonly T[], fallback: T): T => values.includes(v as T) ? v as T : fallback;
+const clampNumber = (v: unknown, fallback: number, min: number, max: number) => Math.max(min, Math.min(max, number(v, fallback)));
+const SAVE_KEYS = ["v", "name", "cash", "xp", "reputation", "owned", "sel", "cars", "prefs", "stats", "ach", "rec", "parts", "found", "best", "career", "races", "rep"] as const;
+const looksLikeSave = (value: unknown): boolean => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const save = value as Record<string, unknown>;
+  return SAVE_KEYS.some((key) => key in save);
+};
+
+function normalizePrefs(value: unknown, base: Prefs): Prefs {
+  const p = object(value);
+  return {
+    mode: choice(p.mode, ["freeroam", "pursuit", "checkpoint", "mission", "race"] as const, base.mode),
+    difficulty: choice(p.difficulty, ["rookie", "pro", "legend"] as const, base.difficulty),
+    timeOfDay: choice(p.timeOfDay, ["day", "golden", "night", "cycle"] as const, base.timeOfDay),
+    weather: choice(p.weather, ["clear", "rain", "fog", "dynamic"] as const, base.weather),
+    traffic: clampNumber(p.traffic, base.traffic, 0, 1), policeRaces: typeof p.policeRaces === "boolean" ? p.policeRaces : base.policeRaces,
+    quality: choice(p.quality, ["low", "medium", "high"] as const, base.quality),
+    master: clampNumber(p.master, base.master, 0, 1), music: clampNumber(p.music, base.music, 0, 1),
+    sfx: clampNumber(p.sfx, base.sfx, 0, 1), shake: clampNumber(p.shake, base.shake, 0, 1.5),
+  };
+}
+
+function normalizeCareer(value: unknown): CareerSave {
+  const c = object(value), events: CareerSave["events"] = {}, rivals: CareerSave["rivals"] = {};
+  for (const [id, raw] of Object.entries(object(c.events))) {
+    const e = object(raw);
+    events[id] = {
+      attempts: Math.floor(nonNegative(e.attempts)), wins: Math.floor(nonNegative(e.wins)),
+      bestTime: typeof e.bestTime === "number" && Number.isFinite(e.bestTime) && e.bestTime > 0 ? e.bestTime : null,
+      bestScore: nonNegative(e.bestScore), bestPosition: Math.max(1, Math.floor(nonNegative(e.bestPosition, 999))), lastPlayed: nonNegative(e.lastPlayed),
+      lastResult: e.lastResult === "won" || e.lastResult === "lost" ? e.lastResult : null,
+    };
+  }
+  for (const [id, raw] of Object.entries(object(c.rivals))) {
+    const r = object(raw);
+    rivals[id] = { defeated: r.defeated === true, wins: Math.floor(nonNegative(r.wins)), losses: Math.floor(nonNegative(r.losses)), reputation: nonNegative(r.reputation) };
+  }
+  return {
+    events, rivals, milestones: stringList(c.milestones), policeDay: typeof c.policeDay === "string" ? c.policeDay.slice(0, 10) : "",
+    policeEscapes: Math.floor(nonNegative(c.policeEscapes)),
+  };
+}
+
+function normalizeSave(value: unknown, base: SaveData): SaveData {
+  const s = object(value), owned = stringList(s.owned).filter((id): id is CarId => CAR_IDS.has(id as CarId));
+  if (!owned.includes("vesper")) owned.unshift("vesper");
+  const cars: SaveData["cars"] = {};
+  for (const [id, raw] of Object.entries(object(s.cars))) {
+    if (!CAR_IDS.has(id as CarId)) continue;
+    const c = object(raw), u = object(c.upgrades);
+    cars[id as CarId] = {
+      upgrades: { engine: Math.floor(clampNumber(u.engine, 0, 0, 4)), speed: Math.floor(clampNumber(u.speed, 0, 0, 4)), handling: Math.floor(clampNumber(u.handling, 0, 0, 4)), brakes: Math.floor(clampNumber(u.brakes, 0, 0, 4)), nitro: Math.floor(clampNumber(u.nitro, 0, 0, 4)) },
+      color: typeof c.color === "string" ? c.color.slice(0, 32) : CARS.find((car) => car.id === id)?.color ?? "#c3102f",
+      rim: Math.floor(clampNumber(c.rim, 0, 0, 99)), rimColor: typeof c.rimColor === "string" ? c.rimColor.slice(0, 32) : RIM_COLORS[0],
+    };
+  }
+  const numeric = (v: unknown) => Object.fromEntries(Object.entries(object(v)).filter(([, n]) => typeof n === "number" && Number.isFinite(n)) as [string, number][]);
+  const races: CareerRace[] = Array.isArray(s.races) ? s.races.flatMap((raw) => {
+    const r = object(raw), carId = r.carId as CarId;
+    if (typeof r.eventId !== "string" || typeof r.name !== "string" || !CAR_IDS.has(carId)) return [];
+    return [{ id: typeof r.id === "string" ? r.id.slice(0, 80) : `${Date.now()}-${Math.random()}`, eventId: r.eventId.slice(0, 80), name: r.name.slice(0, 100), kind: typeof r.kind === "string" ? r.kind.slice(0, 40) : "race", won: r.won === true, position: Math.max(1, Math.floor(nonNegative(r.position, 1))), time: nonNegative(r.time), score: nonNegative(r.score), cash: nonNegative(r.cash), reputation: nonNegative(r.reputation), carId, at: nonNegative(r.at), rivals: stringList(r.rivals).slice(0, 12) }];
+  }).slice(-100) : [];
+  return {
+    ...base, name: typeof s.name === "string" && s.name.trim() ? s.name.slice(0, 14) : base.name,
+    cash: nonNegative(s.cash, base.cash), xp: nonNegative(s.xp, base.xp), reputation: nonNegative(s.reputation, base.reputation), best: nonNegative(s.best, base.best),
+    owned, sel: owned.includes(s.sel as CarId) ? s.sel as CarId : "vesper", cars, prefs: normalizePrefs(s.prefs, base.prefs),
+    stats: { ...numeric(s.stats), level: levelFor(nonNegative(s.xp, base.xp)), carsOwned: owned.length, partsCount: stringList(s.parts).length, foundCount: stringList(s.found).length }, ach: numeric(s.ach), rec: numeric(s.rec), parts: stringList(s.parts), found: stringList(s.found),
+    career: normalizeCareer(s.career), races,
+  };
+}
 
 export class Progress {
   data: SaveData;
@@ -82,6 +177,24 @@ export class Progress {
     this.data.stats.carsOwned = this.data.owned.length;
     this.data.stats.partsCount = this.data.parts.length;
     this.data.stats.foundCount = this.data.found.length;
+    this.migrateLegacyCareer();
+  }
+
+  private migrateLegacyCareer() {
+    const now = Date.now();
+    for (const mission of MISSIONS) {
+      const legacy = mission.kind === "drift"
+        ? this.data.rec[`mission:${mission.id}:score`] ?? this.data.rec[`mission:${mission.id}`]
+        : this.data.rec[`mission:${mission.id}`];
+      if (legacy === undefined) continue;
+      if (!this.data.career.events[mission.id]) this.data.career.events[mission.id] = {
+        attempts: 1, wins: 1, bestTime: mission.kind === "drift" ? null : legacy,
+        bestScore: mission.kind === "drift" ? legacy : 0, bestPosition: 1, lastPlayed: now, lastResult: "won",
+      };
+      if (mission.kind === "rival" && !this.data.career.rivals[mission.id]) this.data.career.rivals[mission.id] = {
+        defeated: true, wins: 1, losses: 0, reputation: 50,
+      };
+    }
   }
 
   subscribe = (fn: () => void) => {
@@ -97,9 +210,16 @@ export class Progress {
   }
   private save() {
     try {
-      localStorage.setItem(STORE, JSON.stringify(this.data));
+      const serialized = JSON.stringify(this.data);
+      const previous = localStorage.getItem(STORE);
+      if (previous) {
+        try {
+          if (looksLikeSave(JSON.parse(previous))) localStorage.setItem(BACKUP_STORE, previous);
+        } catch { /* retain the last known-good backup */ }
+      } else localStorage.setItem(BACKUP_STORE, serialized);
+      localStorage.setItem(STORE, serialized);
     } catch {
-      /* private mode */
+      /* private mode or storage quota: the in-memory profile remains usable */
     }
   }
   flush() {
@@ -109,34 +229,40 @@ export class Progress {
 
   private load(): SaveData {
     const base = defaults();
-    try {
-      const raw = localStorage.getItem(STORE);
-      if (raw) {
-        const s = JSON.parse(raw) as Partial<SaveData>;
-        return { ...base, ...s, prefs: { ...base.prefs, ...s.prefs }, stats: s.stats ?? {}, ach: s.ach ?? {}, rec: s.rec ?? {}, parts: s.parts ?? [], found: s.found ?? [], cars: s.cars ?? {}, owned: s.owned?.length ? s.owned : ["vesper"] };
+    // Try the current save, its last-known-good copy, then the original v1 profile.
+    for (const key of [STORE, BACKUP_STORE, OLD_STORE]) {
+      let raw: string | null = null;
+      try { raw = localStorage.getItem(key); } catch { return base; }
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!looksLikeSave(parsed)) continue;
+        if (key === OLD_STORE) {
+          const old = object(parsed);
+          base.name = typeof old.name === "string" && old.name ? old.name.slice(0, 14) : base.name;
+          base.best = nonNegative(old.best, base.best);
+          base.cash += nonNegative(old.rep) * 40;
+          base.xp = nonNegative(old.rep) * 4;
+        }
+        return normalizeSave(parsed, base);
+      } catch {
+        // A damaged primary save must not hide a valid backup or old profile.
       }
-      // carry a few things over from the first version of the save
-      const old = JSON.parse(localStorage.getItem(OLD_STORE) || "null") as { name?: string; best?: number; rep?: number } | null;
-      if (old) {
-        base.name = old.name || base.name;
-        base.best = old.best ?? 0;
-        base.cash += (old.rep ?? 0) * 40;
-        base.xp = (old.rep ?? 0) * 4;
-      }
-    } catch {
-      /* corrupt save: start fresh */
     }
     return base;
   }
 
   reset() {
-    const keepName = this.data.name;
+    const keepName = this.data.name, keepPrefs = this.data.prefs;
     this.data = defaults();
     this.data.name = keepName;
+    this.data.prefs = keepPrefs;
     this.data.stats.level = 1;
     this.data.stats.carsOwned = 1;
     this.touch();
     this.flush();
+    // A deliberate new game must not leave the old profile recoverable as a backup.
+    try { localStorage.setItem(BACKUP_STORE, JSON.stringify(this.data)); } catch { /* storage unavailable */ }
   }
 
   // ------------------------------------------------------------------ settings bridge
@@ -181,11 +307,30 @@ export class Progress {
   owns(id: CarId) {
     return this.data.owned.includes(id);
   }
+  /** Vehicle requirements are career gates only; CARS performance values are never changed. */
+  carUnlocked(id: CarId) {
+    const spec = CARS.find((c) => c.id === id);
+    if (!spec || this.level < spec.level) return false;
+    if ((spec.unlockEvents ?? []).some((event) => !this.data.career.events[event]?.wins)) return false;
+    if ((spec.unlockRivals ?? []).some((rival) => !this.data.career.rivals[rival]?.defeated)) return false;
+    return true;
+  }
+  carLockReason(id: CarId): string | null {
+    const spec = CARS.find((c) => c.id === id);
+    if (!spec) return "Unknown car";
+    if (this.level < spec.level) return `Reach level ${spec.level}`;
+    const event = spec.unlockEvents?.find((id) => !this.data.career.events[id]?.wins);
+    if (event) return `Win ${event.replace(/-/g, " ")}`;
+    const rival = spec.unlockRivals?.find((id) => !this.data.career.rivals[id]?.defeated);
+    if (rival) return `Defeat ${rival[0].toUpperCase()}${rival.slice(1)}`;
+    return null;
+  }
   buyCar(id: CarId): string | null {
     const spec = CARS.find((c) => c.id === id);
     if (!spec) return "Unknown car";
     if (this.owns(id)) return null;
-    if (this.level < spec.level) return `Reach level ${spec.level} to unlock`;
+    const locked = this.carLockReason(id);
+    if (locked) return locked;
     if (this.data.cash < spec.price) return "Not enough cash";
     this.data.cash -= spec.price;
     this.data.owned.push(id);
@@ -219,9 +364,65 @@ export class Progress {
     const now = this.level;
     if (now > before) {
       this.stat("level", now, "max");
-      this.onNotify?.({ kind: "level", title: `LEVEL ${now}`, sub: CARS.filter((c) => c.level === now).map((c) => `${c.name} unlocked`).join(" • ") || "keep driving" });
+      const available = CARS.filter((c) => c.level === now && this.carUnlocked(c.id));
+      this.onNotify?.({ kind: "level", title: `LEVEL ${now}`, sub: available.length ? `${available.map((c) => c.name).join(" • ")} available in garage` : "keep driving" });
     }
     this.touch();
+  }
+  addReputation(n: number) {
+    this.data.reputation = Math.max(0, this.data.reputation + Math.round(n));
+    this.touch();
+  }
+
+  // ------------------------------------------------------------------ career progression
+  /** Records an actual completed/failed event and returns only newly earned unlocks. */
+  completeEvent(eventId: string, won: boolean, time: number, position: number, rivalIds: string[], defeatedRivals: string[] = won ? rivalIds : [], score = 0): { firstWin: boolean; newRivals: string[]; newCars: CarId[] } {
+    const beforeCars = new Set(CARS.filter((c) => this.carUnlocked(c.id)).map((c) => c.id));
+    const old = this.data.career.events[eventId] ?? { attempts: 0, wins: 0, bestTime: null, bestScore: 0, bestPosition: 999, lastPlayed: 0, lastResult: null as "won" | "lost" | null };
+    const legacyComplete = this.best(`mission:${eventId}`) !== undefined || this.best(`mission:${eventId}:score`) !== undefined;
+    const firstWin = won && old.wins === 0 && !legacyComplete;
+    this.data.career.events[eventId] = {
+      attempts: old.attempts + 1, wins: old.wins + (won ? 1 : 0),
+      bestTime: won && time > 0 && (old.bestTime === null || time < old.bestTime) ? time : old.bestTime,
+      bestScore: Math.max(old.bestScore, Math.round(score)), bestPosition: Math.min(old.bestPosition, Math.max(1, position)), lastPlayed: Date.now(), lastResult: won ? "won" : "lost",
+    };
+    const newRivals: string[] = [];
+    for (const id of new Set(rivalIds)) {
+      const rival = this.data.career.rivals[id] ?? { defeated: false, wins: 0, losses: 0, reputation: 0 };
+      const defeated = defeatedRivals.includes(id);
+      if (defeated) {
+        rival.wins++;
+        if (!rival.defeated) { rival.defeated = true; newRivals.push(id); rival.reputation += 50; }
+      } else rival.losses++;
+      this.data.career.rivals[id] = rival;
+    }
+    const newCars = CARS.filter((c) => !beforeCars.has(c.id) && this.carUnlocked(c.id)).map((c) => c.id);
+    this.touch();
+    return { firstWin, newRivals, newCars };
+  }
+
+  /** The first paid escape each UTC day; later escapes still count in stats/achievements. */
+  claimPoliceEscape(bounty: number): { cash: number; xp: number; reputation: number; first: boolean } {
+    if (!(bounty > 0)) return { cash: 0, xp: 0, reputation: 0, first: false };
+    const day = new Date().toISOString().slice(0, 10);
+    const first = this.data.career.policeDay !== day;
+    if (first) {
+      this.data.career.policeDay = day;
+      this.data.career.policeEscapes = 1;
+    } else this.data.career.policeEscapes++;
+    const cash = first ? Math.min(1200, Math.max(250, Math.round(bounty))) : 0;
+    const xp = first ? Math.min(150, Math.max(40, Math.round(bounty / 20))) : 0;
+    const reputation = first ? 10 : 0;
+    this.touch();
+    return { cash, xp, reputation, first };
+  }
+
+  milestone(id: string, title: string): boolean {
+    if (this.data.career.milestones.includes(id)) return false;
+    this.data.career.milestones.push(id);
+    this.onNotify?.({ kind: "reward", title: `MILESTONE: ${title}`, sub: "career progress saved" });
+    this.touch();
+    return true;
   }
 
   // ------------------------------------------------------------------ stats, records, achievements
@@ -262,17 +463,27 @@ export class Progress {
     return true;
   }
 
-  /** Banks the cash and XP of a finished (or abandoned) run. */
+  /** Banks the cash and XP of a finished (or abandoned) run and keeps a bounded history. */
   commitRun(r: RunStats) {
-    const xp = Math.round(r.score * 0.1 + r.escapes * 150 + r.takedowns * 40);
+    const xp = Math.round(r.score * 0.1 + (r.bonusXp ?? 0) + r.takedowns * 40);
     const before = this.level;
     this.data.cash += r.cash;
+    this.data.reputation = Math.max(0, this.data.reputation + Math.round(r.bonusReputation ?? 0));
     this.data.best = Math.max(this.data.best, r.score);
     this.stat("runs", 1);
     this.stat("distanceKm", r.distance / 1000);
     this.addXp(xp);
+    const mission = r.mission;
+    this.data.races.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, eventId: mission?.id ?? (r.result === "race" ? "multiplayer" : "freeroam"),
+      name: mission?.name ?? (r.result === "race" ? "Multiplayer circuit" : "Open-world run"), kind: mission?.kind ?? r.result,
+      won: mission ? mission.won : r.result === "race" ? r.position === 1 : r.result === "finished", position: mission?.position ?? r.position ?? 1,
+      time: mission?.time ?? r.time, score: Math.round(r.score), cash: Math.round(r.cash), reputation: Math.round((mission?.reputation ?? 0) + (r.bonusReputation ?? 0)), carId: this.data.sel,
+      at: Date.now(), rivals: mission?.rivalDefeated ?? [],
+    });
+    this.data.races = this.data.races.slice(-100);
     this.touch();
     this.flush();
-    return { xp, levelUp: this.level > before ? this.level : null };
+    return { xp, reputation: Math.round(r.bonusReputation ?? 0), levelUp: this.level > before ? this.level : null };
   }
 }

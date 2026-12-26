@@ -187,7 +187,7 @@ export default function App() {
     game.applySettings({ ...settingsRef.current, ...ov });
     game.unlockAudio();
     lastStart.current = o;
-    game.startRun({ seed: info?.seed, spawn: o.spawn, mission: o.mission });
+    game.startRun({ seed: info?.seed, spawn: o.spawn, mission: o.mission, navigate: o.navigate });
     setHud(game.getHud());
     setScreen("game");
   };

@@ -11,9 +11,11 @@ import type { RaceSession } from "../net/race";
 import { KIND_ICON, KIND_LABEL, MISSIONS } from "../game/missions";
 import { isUnlocked } from "../game/director";
 import { DISTRICT_NAMES, type District } from "../game/roads";
+import { CareerPanel } from "./Career";
+import { eventCompleted, eventRequirementText } from "../game/career";
 
-export type Page = "home" | "missions" | "race" | "modes" | "garage" | "challenges" | "achievements" | "crew" | "settings";
-export interface StartOpts { spawn?: { x: number; z: number; yaw: number }; mode?: Mode; mission?: string }
+export type Page = "home" | "career" | "missions" | "race" | "modes" | "garage" | "challenges" | "achievements" | "crew" | "settings";
+export interface StartOpts { spawn?: { x: number; z: number; yaw: number }; mode?: Mode; mission?: string; navigate?: string }
 
 const PAINTS = ["#c3102f", "#ff5a1f", "#f0a400", "#1e9e5a", "#0b6fe0", "#7a3fd1", "#e9edf3", "#15171c", "#ff4fa3", "#12b8b0"];
 const MODES: { id: Mode; name: string; text: string; icon: string }[] = [
@@ -218,11 +220,11 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
       </button>
       <div className="mt-3 grid grid-cols-2 gap-2">
         {([
-          ["missions", "🗺️", "Missions", `${MISSIONS.filter((m) => progress.best(`mission:${m.id}`) !== undefined).length}/${MISSIONS.length} complete`], ["race", "🏁", "Track Racing", raceRoom ? `Lobby ${net.code} • ${net.players.length}/${net.room.max} connected` : "2–5 racers • 4 circuits • private lobbies"], ["modes", "🎮", "Game Modes", mode.name], ["garage", "🏎️", "Garage", `${d.owned.length}/${CARS.length} cars`],
+          ["career", "🏆", "Career HQ", `${MISSIONS.filter((m) => eventCompleted(m, progress)).length}/${MISSIONS.length} events • ${d.reputation} rep`], ["missions", "🗺️", "Missions", `${MISSIONS.filter((m) => eventCompleted(m, progress)).length}/${MISSIONS.length} complete`], ["race", "🏁", "Track Racing", raceRoom ? `Lobby ${net.code} • ${net.players.length}/${net.room.max} connected` : "2–5 racers • 4 circuits • private lobbies"], ["modes", "🎮", "Game Modes", mode.name], ["garage", "🏎️", "Garage", `${d.owned.length}/${CARS.length} cars`],
           ["challenges", "🏁", "Challenges", `${PART_SPOTS.length - d.parts.length} parts left`], ["achievements", "🏆", "Achievements", `${Object.keys(d.ach).length}/${ACHIEVEMENTS.length}`],
           ["crew", "👥", "Crew", inCrew ? `${net.players.length}/${MAX_CREW} online` : "Play together"], ["settings", "⚙️", "Settings", settings.quality],
         ] as [Page, string, string, string][]).map(([id, icon, name, sub]) => (
-          <button key={id} onClick={() => go(id)} className={`group rounded-2xl border p-3 text-left transition hover:border-amber-300/60 hover:bg-white/10 ${id === "missions" ? "col-span-2 border-violet-400/40 bg-violet-500/10" : id === "race" ? "col-span-2 border-amber-400/40 bg-amber-500/10" : "border-white/10 bg-white/5"}`}>
+          <button key={id} onClick={() => go(id)} className={`group rounded-2xl border p-3 text-left transition hover:border-amber-300/60 hover:bg-white/10 ${id === "missions" ? "col-span-2 border-violet-400/40 bg-violet-500/10" : id === "career" ? "col-span-2 border-teal-300/40 bg-teal-500/10" : id === "race" ? "col-span-2 border-amber-400/40 bg-amber-500/10" : "border-white/10 bg-white/5"}`}>
             <span className="text-2xl">{icon}</span>
             <span className="mt-1 block font-display text-base font-bold italic">{name}</span>
             <span className="block text-xs text-white/50">{sub}</span>
@@ -260,6 +262,10 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
       <Label>Police difficulty</Label>
       <Choice<Difficulty> disabled={waiting} value={settings.difficulty} options={[["rookie", "Rookie"], ["pro", "Pro"], ["legend", "Legend"]]} onPick={(difficulty) => set({ difficulty })} />
       <p className="mt-1 text-xs text-white/40">Police also get tougher as your level rises.</p>
+      <button onClick={() => set({ policeRaces: !settings.policeRaces })} className={`mt-3 flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left ${settings.policeRaces ? "border-rose-400/50 bg-rose-500/10" : "border-white/10 bg-white/5"}`}>
+        <span><span className="block font-display text-sm font-bold">Police in street races</span><span className="text-xs text-white/50">Optional ambient pressure; scripted escapes always run.</span></span>
+        <span className={`font-display text-sm font-bold ${settings.policeRaces ? "text-rose-300" : "text-white/45"}`}>{settings.policeRaces ? "ON" : "OFF"}</span>
+      </button>
       <Label>Time of day</Label>
       <Choice<TimeOfDay> disabled={waiting} value={settings.timeOfDay} options={[["day", "☀️ Day"], ["golden", "🌇 Sunset"], ["night", "🌙 Night"], ["cycle", "🔄 Cycle"]]} onPick={(timeOfDay) => set({ timeOfDay })} />
       <Label>Weather</Label>
@@ -272,6 +278,7 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
   const view_ = CARS.find((c) => c.id === view) ?? CARS[0];
   const owned = progress.owns(view_.id);
   const selected = settings.carId === view_.id;
+  const viewLock = owned ? null : progress.carLockReason(view_.id);
   const look = owned ? settings : { ...settings, upgrades: { engine: 0, speed: 0, handling: 0, brakes: 0, nitro: 0 } };
   const stats: [string, number][] = [
     ["Top speed", (view_.topSpeed * (1 + look.upgrades.speed * 0.035)) / 90],
@@ -294,13 +301,13 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
       <Label>Vehicles</Label>
       <div className="grid grid-cols-2 gap-2">
         {CARS.map((c) => {
-          const own = progress.owns(c.id), lock = !own && lp.level < c.level;
+          const own = progress.owns(c.id), lockReason = own ? null : progress.carLockReason(c.id), lock = !!lockReason;
           return (
             <button key={c.id} onClick={() => pickCar(c.id)}
               className={`relative overflow-hidden rounded-2xl border p-3 text-left transition ${view === c.id ? "border-amber-400 bg-amber-400/10" : "border-white/10 bg-white/5 hover:border-white/30"} ${lock ? "opacity-60" : ""}`}>
               <span className="absolute -right-4 -top-4 h-14 w-14 rounded-full opacity-60 blur-xl" style={{ background: c.color }} />
               <p className="font-display text-base font-bold italic">{c.name}</p>
-              <p className="text-xs text-white/55">{own ? (settings.carId === c.id ? "✓ Selected" : "Owned") : lock ? `🔒 Level ${c.level}` : money(c.price)}</p>
+              <p className="text-xs text-white/55">{own ? (settings.carId === c.id ? "✓ Selected" : "Owned") : lock ? `🔒 ${lockReason}` : money(c.price)}</p>
             </button>
           );
         })}
@@ -311,11 +318,11 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
         <div className="space-y-2">{stats.map(([l, v]) => <div key={l} className="flex items-center gap-3"><span className="w-24 text-xs text-white/60">{l}</span><Bar v={v} /></div>)}</div>
         {!owned && (
           <button
-            disabled={lp.level < view_.level}
+            disabled={!!viewLock}
             onClick={() => { const err = progress.buyCar(view_.id); setMsg(err ?? `${view_.name} is yours!`); if (!err) onPreview(null); }}
             className="mt-3 w-full rounded-xl bg-gradient-to-r from-amber-400 to-rose-500 py-2.5 font-display text-lg font-bold italic text-slate-950 disabled:from-slate-600 disabled:to-slate-600 disabled:text-white/60"
           >
-            {lp.level < view_.level ? `Unlocks at level ${view_.level}` : `Buy for ${money(view_.price)}`}
+            {viewLock ? viewLock : `Buy for ${money(view_.price)}`}
           </button>
         )}
         {msg && <p className="mt-2 text-center text-sm text-amber-200">{msg}</p>}
@@ -462,17 +469,18 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
           <Label>{DISTRICT_NAMES[k]}</Label>
           <div className="space-y-1.5">
             {MISSIONS.filter((m) => m.district === k).map((m) => {
-              const open = isUnlocked(m, progress), best = progress.best(`mission:${m.id}`);
-              const need = lp.level < (m.level ?? 1) ? `Level ${m.level}` : "Beat the four district rivals";
+              const open = isUnlocked(m, progress), complete = eventCompleted(m, progress), record = d.career.events[m.id];
+              const best = m.kind === "drift" ? record?.bestScore || progress.best(`mission:${m.id}:score`) : record?.bestTime ?? progress.best(`mission:${m.id}`);
+              const need = eventRequirementText(m, progress);
               return (
                 <div key={m.id} className={`rounded-xl border px-3 py-2.5 ${m.kind === "rival" ? "border-rose-400/30 bg-rose-500/8" : "border-white/8 bg-white/5"} ${open ? "" : "opacity-55"}`}>
                   <div className="flex items-center gap-2">
                     <span className="text-xl">{open ? KIND_ICON[m.kind] : "🔒"}</span>
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-display text-sm font-bold">{m.name}</p>
-                      <p className="text-[11px] text-white/50">{KIND_LABEL[m.kind]} • {money(best === undefined ? m.cash : m.cash * 0.3)}{best !== undefined && <span className="text-emerald-300"> • ✓ {best.toFixed(1)}s</span>}</p>
+                      <p className="text-[11px] text-white/50">{KIND_LABEL[m.kind]} • {money(complete ? m.cash * 0.3 : m.cash)}{best != null && <span className="text-emerald-300"> • ✓ {m.kind === "drift" ? `${Math.round(best).toLocaleString()} pts` : `${best.toFixed(1)}s`}</span>}</p>
                     </div>
-                    <button disabled={!open || inCrew} onClick={() => onStart({ mission: m.id })} className="rounded-lg bg-amber-400 px-3 py-1.5 font-display text-xs font-bold text-slate-950 disabled:bg-white/10 disabled:text-white/40">{open ? "START" : need}</button>
+                    <button disabled={!open || inCrew} onClick={() => onStart({ mission: m.id })} className="rounded-lg bg-amber-400 px-3 py-1.5 font-display text-xs font-bold text-slate-950 disabled:bg-white/10 disabled:text-white/40">{open ? complete ? "REPLAY" : "START" : need}</button>
                   </div>
                   {open && <p className="mt-1 text-xs leading-snug text-white/60">{m.brief}</p>}
                 </div>
@@ -484,7 +492,7 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
     </>
   );
 
-  const body = { home, missions, modes, garage, challenges, achievements, crew: <><Head title="Crew" sub="Up to seven drivers, any device" /><CrewPanel net={net} name={d.name} settings={settings} /></>,
+  const body = { home, career: <CareerPanel game={game} progress={progress} inCrew={inCrew} onStart={onStart} onGarage={() => go("garage")} onBack={() => go("home")} />, missions, modes, garage, challenges, achievements, crew: <><Head title="Crew" sub="Up to seven drivers, any device" /><CrewPanel net={net} name={d.name} settings={settings} /></>,
     race: <><Head title="Track Racing" sub="2–5 racers on closed circuits" /><RacePanel net={net} session={session} progress={progress} settings={settings} onChange={onChange} /></>, settings: settingsPage }[page];
 
   return (
@@ -493,6 +501,7 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
       <div className="absolute right-3 top-3 z-20 flex items-center gap-2 sm:right-5 sm:top-4">
         {inCrew && <span className={`${chip} border-emerald-300/40 text-emerald-200`}>{net.room.kind === "race" ? "🏁 RACE" : "👥 CREW"} {net.code} • {net.players.length}/{net.room.max}</span>}
         <span className={`${chip} hidden sm:block`}>LV <b className="text-amber-300">{lp.level}</b></span>
+        <span className={`${chip} hidden sm:block`}><b className="text-amber-300">{d.reputation.toLocaleString()} REP</b></span>
         <span className={`${chip} hidden sm:block`}><b className="text-emerald-300">{money(d.cash)}</b></span>
         <button onClick={onMute} aria-label="Sound" className="chip grid h-9 w-9 place-items-center rounded-full hover:bg-white/20">{muted ? "🔇" : "🔊"}</button>
         <button onClick={fullscreen} aria-label="Fullscreen" className="chip grid h-9 w-9 place-items-center rounded-full hover:bg-white/20">⛶</button>

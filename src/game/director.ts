@@ -13,25 +13,30 @@ import { glowTex } from "./textures";
 import type { Traffic } from "./traffic";
 import type { CarFactory } from "./vehicles";
 import type { MissionHud, MissionResult, Tone } from "./types";
+import { CAREER_RIVALS, careerMeta, eventUnlocked, rivalProfile, syncCareerProgress } from "./career";
+import { DRIFT_ZONES } from "./activities";
+import type { Track } from "./tracks";
 
 export interface DirectorHost {
   city: City; factory: CarFactory; scene: THREE.Scene; player: Player; police: Police; traffic: Traffic;
   particles: Particles; progress: Progress;
   popup(title: string, sub?: string, tone?: Tone, big?: boolean): void;
+  reward(title: string, sub: string): void;
   say(who: string, text: string): void;
   award(score: number, cash: number): void;
   chime(): void;
   impact(speed: number): void;
   finishMission(): void;
   takedowns(): number;
+  score(): number;
+  driftScore(): number;
 }
 
 interface Goal { x: number; z: number; name: string }
 type EventKind = "drop" | "racer" | "courier";
 interface WorldEvent { kind: EventKind; t: number; x: number; z: number; car: RailCar | null; meter: number; hits: number; cd: number; mesh: THREE.Object3D | null }
 
-export const isUnlocked = (m: Mission, progress: Progress) =>
-  progress.level >= (m.level ?? 1) && (m.needs ?? []).every((id) => progress.best(`mission:${id}`) !== undefined);
+export const isUnlocked = (m: Mission, progress: Progress) => eventUnlocked(m, progress);
 
 export class Director {
   mission: Mission | null = null;
@@ -39,6 +44,7 @@ export class Director {
   eventsEnabled = true;
   event: WorldEvent | null = null;
   prompt: Mission | null = null;
+  private navigation: string | null = null;
   rivals: RailCar[] = [];
   private host: DirectorHost;
   private planner: Navigator;
@@ -46,6 +52,7 @@ export class Director {
   private spots = new Map<string, { start: { x: number; z: number; yaw: number }; finish: Goal }>();
   private elapsed = 0;
   private crate = 100;
+  private driftBest = 0;
   private slow = 0;
   private lastHp = 100;
   private rivalsHome = 0;
@@ -90,6 +97,11 @@ export class Director {
   spot(id: string) {
     return this.spots.get(id)!;
   }
+  navigate(id: string) {
+    const mission = MISSIONS.find((m) => m.id === id);
+    if (mission && eventUnlocked(mission, this.host.progress)) this.navigation = id;
+  }
+  clearNavigation() { this.navigation = null; }
   startMarkers() {
     return MISSIONS.filter((m) => isUnlocked(m, this.host.progress)).map((m) => ({ ...this.markers.get(m.id)!.position, rival: m.kind === "rival" }));
   }
@@ -99,8 +111,10 @@ export class Director {
     this.rivals = [];
     this.endEvent();
     this.mission = this.result = this.prompt = null;
+    this.navigation = null;
     this.elapsed = this.rivalsHome = this.slow = 0;
     this.crate = 100;
+    this.driftBest = 0;
     this.position = 1;
     this.lost = false;
     this.eventTimer = 35;
@@ -111,10 +125,15 @@ export class Director {
   begin(m: Mission, difficulty: "rookie" | "pro" | "legend" = "pro") {
     const skill = difficulty === "rookie" ? 0.88 : difficulty === "legend" ? 1.1 : 1;
     this.mission = m;
+    this.navigation = null;
     const { start, finish } = this.spots.get(m.id)!;
     this.lastHp = this.host.player.health;
     (m.rivals ?? []).forEach((r, i) => {
-      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, r.body, r.color, 47 * r.skill * skill, i % 2 ? 1.75 : -1.9);
+      const profile = rivalProfile(r);
+      const body = profile?.body ?? r.body, color = profile?.color ?? r.color;
+      const rivalSkill = profile?.skill ?? r.skill, personality = profile?.personality ?? "balanced";
+      // Use the shipped vehicle body associated with each named rival.
+      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, body, color, 47 * rivalSkill * skill, i % 2 ? 1.75 : -1.9, personality);
       // grid: first rival alongside in the other lane, the next one a car length ahead of you
       const lead = i === 0 ? 1 : 11;
       car.drive(this.planner, { x: start.x + Math.sin(start.yaw) * lead, z: start.z + Math.cos(start.yaw) * lead, yaw: start.yaw }, finish);
@@ -122,19 +141,62 @@ export class Director {
     });
   }
 
+  /** Solo career grid on a validated closed circuit. Multiplayer never calls this path. */
+  beginCircuit(m: Mission, track: Track, grid: { s: number }, laps: number, difficulty: "rookie" | "pro" | "legend" = "pro") {
+    const skill = difficulty === "rookie" ? 0.88 : difficulty === "legend" ? 1.1 : 1;
+    this.mission = m;
+    this.result = null;
+    this.elapsed = this.rivalsHome = this.slow = this.driftBest = 0;
+    this.position = 1;
+    this.lastHp = this.host.player.health;
+    (m.rivals ?? []).forEach((r, i) => {
+      const profile = rivalProfile(r);
+      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, profile?.body ?? r.body, profile?.color ?? r.color, 47 * (profile?.skill ?? r.skill) * skill, i % 2 ? 2.4 : -2.4, profile?.personality ?? "balanced");
+      car.driveLoop(track, grid, laps);
+      this.rivals.push(car);
+    });
+  }
+
+  /** Called by the engine only after the local Tracker validates the final lap. */
+  finishCircuit(position: number, time: number) {
+    if (!this.mission || this.result) return;
+    this.position = position;
+    this.elapsed = time;
+    const won = position === 1;
+    this.end(won, won ? "You won the career circuit" : `Finished ${position}${position === 2 ? "nd" : position === 3 ? "rd" : "th"}`);
+  }
+
   /** Police setup once the countdown ends. */
   go() {
     const m = this.mission;
     if (!m) return;
     if (m.heat) this.host.police.addHeat(m.heat);
-    const sub = m.kind === "pursuit" ? `disable ${m.takedowns} police units` : m.kind === "escape" ? "lose them first, then deliver" : m.kind === "highspeed" ? `hold ${m.minKmh}+ km/h` : "follow the GPS to the finish";
+    else if (m.kind === "pursuit" || m.kind === "escape") this.host.police.addHeat(30);
+    else if (this.host.progress.data.prefs.policeRaces && careerMeta(m).police !== false && (m.kind === "sprint" || m.kind === "rival")) this.host.police.addHeat(18);
+    const sub = m.kind === "pursuit" ? `disable ${m.takedowns} police units` : m.kind === "escape" ? "lose them first, then deliver" : m.kind === "highspeed" ? `hold ${m.minKmh}+ km/h` : m.kind === "drift" ? `score ${careerMeta(m).target} drift points in ${careerMeta(m).location}` : m.kind === "circuit" ? "follow the circuit gates" : "follow the GPS to the finish";
     this.host.popup(m.name.toUpperCase(), sub, "gold", true);
   }
 
   /** Where the GPS should lead right now. */
   goal(): Goal | null {
     const m = this.mission;
-    if (m) return m.kind === "pursuit" ? null : this.spots.get(m.id)!.finish;
+    if (m) {
+      // Circuits are guided by their trackside gates and race HUD, not a
+      // destination-mission beacon at the grid.
+      if (m.kind === "pursuit" || m.kind === "circuit") return null;
+      if (m.kind === "drift") {
+        const zone = DRIFT_ZONES.find((z) => z.id === careerMeta(m).zone);
+        if (zone) return { x: zone.x, z: zone.z, name: zone.name };
+      }
+      return this.spots.get(m.id)!.finish;
+    }
+    if (this.navigation) {
+      const mission = MISSIONS.find((m) => m.id === this.navigation);
+      if (mission) {
+        const start = this.spots.get(mission.id)!.start;
+        return { x: start.x, z: start.z, name: `${mission.name} start` };
+      }
+    }
     if (this.event?.kind === "drop") return { x: this.event.x, z: this.event.z, name: "Supply drop" };
     return null;
   }
@@ -142,24 +204,44 @@ export class Director {
   private end(won: boolean, detail: string) {
     const m = this.mission;
     if (!m || this.result) return;
-    const pr = this.host.progress;
-    const key = `mission:${m.id}`;
-    const previous = pr.best(key);
-    let cash = 0, newBest = false;
+    const pr = this.host.progress, meta = careerMeta(m), key = `mission:${m.id}`;
+    const rivalIds = this.rivals.map((r) => r.id);
+    const defeated = this.rivals.filter((r) => !r.done).map((r) => r.id);
+    const beforeMilestones = new Set(pr.data.career.milestones);
+    const outcome = pr.completeEvent(m.id, won, this.elapsed, this.position, rivalIds, won ? defeated : [], m.kind === "drift" ? this.driftBest : this.host.score());
+    const newNamedRivals = outcome.newRivals.filter((id) => CAREER_RIVALS.some((r) => r.id === id));
+    let cash = 0, reputation = 0, rivalCash = 0, newBest = false;
     if (won) {
-      cash = previous === undefined ? m.cash : Math.round(m.cash * 0.3);
-      newBest = pr.record(key, +this.elapsed.toFixed(1), false);
-      this.host.award(cash * 1.5, cash);
+      cash = outcome.firstWin ? m.cash : Math.round(m.cash * 0.3);
+      // Only the five named career rivals grant the one-time invitation bonus.
+      rivalCash = newNamedRivals.length * 750;
+      reputation = (outcome.firstWin ? meta.reputation : 0) + newNamedRivals.length * 50;
+      newBest = m.kind === "drift" ? pr.record(`mission:${m.id}:score`, this.driftBest) : pr.record(key, +Math.max(0.1, this.elapsed).toFixed(1), false);
+      this.host.award(cash * 1.5 + rivalCash * 1.5 + reputation * 4, cash + rivalCash);
+      pr.addReputation(reputation);
+      pr.discover(`event:${m.id}`);
       pr.stat("missions", 1);
-      if (m.kind === "rival" && previous === undefined) pr.stat("rivals", 1);
+      const namedRivals = outcome.newRivals.filter((id) => CAREER_RIVALS.some((r) => r.id === id)).length;
+      if (namedRivals) pr.stat("rivals", namedRivals);
     }
-    this.result = { id: m.id, name: m.name, kind: KIND_LABEL[m.kind], won, detail, cash, time: this.elapsed, best: pr.best(key) ?? null, newBest, first: won && previous === undefined };
+    if (newNamedRivals.length) this.host.reward("RIVAL DEFEATED", newNamedRivals.map((id) => rivalProfile(id)?.name ?? id).join(", "));
+    if (outcome.newCars.length) this.host.reward("GARAGE UNLOCK", outcome.newCars.map((id) => id[0].toUpperCase() + id.slice(1)).join(", "));
+    if (reputation) this.host.reward("CAREER REPUTATION", `+${reputation} rep`);
+    syncCareerProgress(pr);
+    const milestones = pr.data.career.milestones.filter((id) => !beforeMilestones.has(id));
+    this.result = {
+      id: m.id, name: m.name, kind: KIND_LABEL[m.kind], won, detail, cash: cash + rivalCash, time: this.elapsed,
+      best: m.kind === "drift" ? pr.best(`mission:${m.id}:score`) ?? null : pr.best(key) ?? null, newBest,
+      first: outcome.firstWin, reputation, position: this.position, rivalDefeated: won ? defeated : [],
+      unlockedCar: outcome.newCars[0], milestones,
+    };
     this.host.finishMission();
   }
 
   private updateMission(dt: number, remaining: number) {
     const m = this.mission!, p = this.host.player;
     this.elapsed += dt;
+    if (m.kind === "drift") this.driftBest = Math.max(this.driftBest, this.host.driftScore());
     const lostHp = Math.max(0, this.lastHp - p.health);
     this.lastHp = p.health;
     const { finish } = this.spots.get(m.id)!;
@@ -206,6 +288,12 @@ export class Director {
         const n = this.host.takedowns();
         if (n >= m.takedowns!) this.end(true, `${n} units disabled`);
         else if (this.elapsed >= m.time!) this.end(false, `Only ${n} of ${m.takedowns} disabled`);
+        break;
+      }
+      case "drift": {
+        const target = careerMeta(m).target ?? 1200;
+        if (this.driftBest >= target) this.end(true, `${this.driftBest.toLocaleString()} drift points banked`);
+        else if (this.elapsed >= (m.time ?? careerMeta(m).time ?? 75)) this.end(false, `${this.driftBest.toLocaleString()} of ${target} points`);
         break;
       }
       case "highspeed": {
@@ -336,7 +424,8 @@ export class Director {
       if (Math.hypot(marker.position.x - p.x, marker.position.z - p.z) < 8 && p.speed < 9 && this.host.police.stars === 0) this.prompt = m;
     }
     if (!active) return;
-    if (this.mission && !this.result) this.updateMission(dt, remaining);
+    if (this.mission?.kind === "circuit" && !this.result) this.elapsed += dt;
+    if (this.mission && this.mission.kind !== "circuit" && !this.result) this.updateMission(dt, remaining);
     if (events && this.eventsEnabled && !this.mission) {
       if (this.event) this.updateEvent(dt);
       else if ((this.eventTimer -= dt) <= 0) {
@@ -398,6 +487,12 @@ export class Director {
         return { ...base, line: `Takedowns ${this.host.takedowns()}/${m.takedowns}`, value: `${clock!.toFixed(0)}s`, danger: clock! < 20 };
       case "highspeed":
         return { ...base, line: this.slow > 0.2 ? "TOO SLOW!" : `Hold ${m.minKmh}+ km/h`, value: `${this.elapsed.toFixed(1)}s`, bar: 1 - this.slow / 5, danger: this.slow > 0.2 };
+      case "drift": {
+        const target = careerMeta(m).target ?? 1200, clock = Math.max(0, (m.time ?? 75) - this.elapsed);
+        return { ...base, line: `Bank ${target} points in ${careerMeta(m).location}`, value: `${this.driftBest.toLocaleString()} pts`, bar: this.driftBest / target, danger: clock < 10 };
+      }
+      case "circuit":
+        return { ...base, line: "Follow the circuit gates", value: `${this.elapsed.toFixed(1)}s` };
     }
   }
 }

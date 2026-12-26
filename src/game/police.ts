@@ -4,8 +4,9 @@ import type { City } from "./city";
 import type { People, Person } from "./people";
 import type { Particles } from "./effects";
 import type { Traffic } from "./traffic";
-import type { Difficulty, Tone } from "./types";
+import type { Difficulty, Tone, PursuitState } from "./types";
 import { vehicleContact, type Hit } from "./collision";
+import { PursuitRouter, type RoutePoint } from "./pursuit-router";
 import { box, cyl, merge } from "./geo";
 import { glowTex, policeDecal } from "./textures";
 
@@ -21,16 +22,33 @@ export interface Target { x: number; z: number; vx: number; vz: number; yaw: num
 export interface Cop {
   model: CarModel; x: number; z: number; y: number; yaw: number; vx: number; vz: number; speed: number;
   hp: number; active: boolean; down: boolean; chasing: boolean;
+  /** Kept for diagnostics and for compatibility with the existing debug hooks. */
   edge: number; goal: number;
   stuck: number; reverse: number; ram: number; age: number; id: number; hitCd: number; spin: number; role: number;
+  route: RoutePoint[]; routeS: number; routeGoalX: number; routeGoalZ: number; routeAge: number;
+  searchX: number; searchZ: number; searchT: number;
 }
+interface BlockadeCar { cop: Cop; x: number; z: number; yaw: number; arrived: boolean }
+interface SpikeStrip { x: number; z: number; w: number; d: number; yaw: number; used: boolean }
 interface Blockade {
   officers: Person[]; x: number; z: number; age: number; flares: THREE.Sprite[];
-  spikes: { x: number; z: number; w: number; d: number; used: boolean } | null;
+  cars: BlockadeCar[]; deploy: number; /** +1 is the driver's left lane. */ escapeSide: number; ready: boolean;
+  spikes: SpikeStrip | null; edge: number; travel: number;
 }
 
-const STAR_AT = [0, 8, 28, 48, 68, 86];
+/** Heat thresholds are gameplay values, not just a visual star count. */
+export const HEAT_THRESHOLDS = [0, 8, 28, 48, 68, 86] as const;
+export const HEAT_PROFILES = [
+  { name: "CLEAR", units: 2, speed: 24, sight: 60, search: 0, spawn: 4, roadblock: false, heli: false, spikes: false },
+  { name: "PATROL", units: 2, speed: 34, sight: 78, search: 7, spawn: 3.2, roadblock: false, heli: false, spikes: false },
+  { name: "INTERCEPTION", units: 4, speed: 41, sight: 88, search: 9, spawn: 2.7, roadblock: false, heli: false, spikes: false },
+  { name: "ROADBLOCK", units: 6, speed: 47, sight: 96, search: 11, spawn: 2.3, roadblock: true, heli: false, spikes: false },
+  { name: "COORDINATED", units: 8, speed: 53, sight: 108, search: 13, spawn: 1.9, roadblock: true, heli: true, spikes: true },
+  { name: "HEAVY PURSUIT", units: 10, speed: 59, sight: 120, search: 15, spawn: 1.5, roadblock: true, heli: true, spikes: true },
+] as const;
+
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const clamp = THREE.MathUtils.clamp;
 export const heading = (vx: number, vz: number) =>
   Math.abs(vx) > Math.abs(vz) ? (vx > 0 ? "eastbound" : "westbound") : vz > 0 ? "southbound" : "northbound";
 
@@ -39,28 +57,39 @@ export class Police {
   blockers: Cop[] = [];
   heat = 0;
   stars = 0;
-  pursuit: "none" | "chase" | "cooldown" = "none";
+  pursuit: PursuitState = "none";
   cooldown = 0;
   bounty = 0;
   heliOn = false;
   enabled = true;
-  /** 0..1, grows with the player's level so late-game pursuits are harder */
+  /** 0..1, grows with the player's level so late-game pursuits are harder. */
   skill = 0;
-  /** seconds of calm after an escape, during which patrols will not start a new chase */
+  /** Seconds of calm after an escape, during which patrols will not start a new chase. */
   grace = 0;
   hidden = false;
   inSafehouse = false;
+
   private roleShift = 0;
-  private distCache = new Map<number, number[]>();
+  private router: PursuitRouter;
   /** supplied by the game when the player has a GPS route, so roadblocks can be placed on it */
   planned: ((distance: number) => { e: import("./roads").Edge; s: number; x: number; y: number; z: number; yaw: number } | null) | null = null;
   heliPos = new THREE.Vector3(200, 60, 200);
+
   private unseen = 0;
   private spawnT = 0;
-  private blockT = 10;
+  private blockT = 14;
   private blockade: Blockade | null = null;
   private difficulty: Difficulty = "pro";
   private lastSeen = { x: 0, z: 0 };
+  private memoryAge = 999;
+  private memoryHeading = 0;
+  private memorySpeed = 0;
+  private searchTime = 0;
+  private escapeT = 0;
+  private announcedStars = 0;
+  private radioCd = 0;
+  private accumulator = 0;
+  private playerPos = { x: 0, z: 0 };
   private hit: Hit = { nx: 0, nz: 0, pen: 0 };
 
   private heli = new THREE.Group();
@@ -84,13 +113,20 @@ export class Police {
     this.particles = particles;
     this.events = events;
     this.root = parent;
+    this.router = new PursuitRouter(city.net, city.colliders);
+    const rimColors = ["#d8e1ea", "#9fb7c9", "#e6c36a", "#8fa3b8"];
     for (let i = 0; i < 12; i++) {
-      const model = factory.build(i % 3 === 2 ? "suv" : "sedan", 0x10141d, { police: true, beam: i < 10, plate: `CBPD ${20 + i}` });
+      const style = i % 3 === 2 ? "suv" : i % 5 === 4 ? "hatch" : "sedan";
+      const model = factory.build(style, 0x10141d, {
+        police: true, beam: i < 10, lod: i >= 10, plate: `CBPD ${20 + i}`,
+        rimStyle: i % 4, rimColor: rimColors[i % rimColors.length],
+      });
       model.root.visible = false;
       parent.add(model.root);
       const c: Cop = {
         model, x: 0, z: 0, y: 0, yaw: 0, vx: 0, vz: 0, speed: 0, hp: 100, active: false, down: false, chasing: false,
         edge: -1, goal: -1, stuck: 0, reverse: 0, ram: 0, age: 0, id: 11 + i, hitCd: 0, spin: 0, role: 0,
+        route: [], routeS: 0, routeGoalX: 0, routeGoalZ: 0, routeAge: 0, searchX: 0, searchZ: 0, searchT: 0,
       };
       if (i < 10) this.cops.push(c);
       else this.blockers.push(c);
@@ -125,7 +161,7 @@ export class Police {
     belly.position.y = -0.62;
     const boom = new THREE.Mesh(cyl(0.18, 0.46, 4.8, 12, 0, 0.3, -4, 0, -Math.PI / 2), paintMat);
     const fin = new THREE.Mesh(box(0.14, 1.6, 0.8, 0, 0.9, -6.2, 0, -0.3), white);
-    const tailplane = new THREE.Mesh(box(2.2, 0.1, 0.55, 0, 0.35, -5.2), paintMat);
+    const tailplane = new THREE.Mesh(box(2.2, 0.1, 0.55, 0, 0.35, -5.2), white);
     const mast = new THREE.Mesh(cyl(0.14, 0.18, 0.7, 10, 0, 1.45, 0), dark);
     const skids = new THREE.Mesh(merge([
       box(0.13, 0.13, 4, -1.05, -1.8, 0.2), box(0.13, 0.13, 4, 1.05, -1.8, 0.2),
@@ -155,24 +191,30 @@ export class Police {
     );
   }
 
-  setDifficulty(d: Difficulty) {
-    this.difficulty = d;
-  }
+  setDifficulty(d: Difficulty) { this.difficulty = d; }
 
   /** Position of the active roadblock, so the GPS can route around it. */
-  get roadblock() {
-    return this.blockade ? { x: this.blockade.x, z: this.blockade.z } : null;
+  get roadblock() { return this.blockade ? { x: this.blockade.x, z: this.blockade.z } : null; }
+  get pursuitProgress() {
+    if (this.pursuit === "searching") return clamp(this.searchTime / Math.max(1, this.searchDuration()), 0, 1);
+    if (this.pursuit === "cooldown" || this.pursuit === "escape") return clamp(this.cooldown, 0, 1);
+    return 0;
   }
+  get heatProfile() { return HEAT_PROFILES[this.stars].name; }
+  get lastKnown() { return { x: this.lastSeen.x, z: this.lastSeen.z, age: this.memoryAge, heading: this.memoryHeading, speed: this.memorySpeed }; }
 
   reset() {
-    this.heat = this.stars = this.cooldown = this.bounty = this.unseen = 0;
+    this.heat = this.stars = this.announcedStars = this.cooldown = this.bounty = this.unseen = 0;
     this.grace = 0;
-    this.hidden = false;
+    this.hidden = this.inSafehouse = false;
     this.pursuit = "none";
-    this.blockT = 10;
-    this.spawnT = 0;
-    this.removeBlockade();
-    for (const c of this.cops) this.deactivate(c);
+    this.searchTime = this.escapeT = 0;
+    this.memoryAge = 999;
+    this.lastSeen.x = this.lastSeen.z = 0;
+    this.blockT = 14;
+    this.spawnT = this.accumulator = this.radioCd = 0;
+    this.removeBlockade(true);
+    for (const c of [...this.cops, ...this.blockers]) this.deactivate(c);
     this.heliOn = false;
     this.heli.visible = this.searchCone.visible = false;
     this.searchLight.intensity = 0;
@@ -181,98 +223,170 @@ export class Police {
 
   private deactivate(c: Cop) {
     c.active = c.down = c.chasing = false;
+    c.speed = c.vx = c.vz = 0;
+    c.route = [];
+    c.routeAge = 0;
     c.model.root.visible = false;
     c.model.setSiren(null);
   }
 
+  /** Initial placement only. Once active, units are moved by the steering integrator. */
   activate(c: Cop, x: number, z: number, yaw: number, chasing: boolean) {
-    Object.assign(c, { x, z, yaw, vx: 0, vz: 0, speed: chasing ? 14 : 8, hp: (c.id - 11) % 3 === 2 ? 170 : 100, active: true, down: false, chasing, stuck: 0, reverse: 0, age: 0, ram: -2, spin: 0, role: (c.id + this.roleShift) % 4 });
+    Object.assign(c, {
+      x, z, yaw, vx: 0, vz: 0, speed: chasing ? 12 : 7,
+      hp: (c.id - 11) % 3 === 2 ? 170 : 100, active: true, down: false, chasing,
+      stuck: 0, reverse: 0, age: 0, ram: -2, spin: 0, hitCd: 0,
+      role: (c.id + this.roleShift) % 4, route: [], routeS: 0, routeAge: 0,
+      routeGoalX: x, routeGoalZ: z, searchX: x, searchZ: z, searchT: 0,
+    });
     c.edge = c.goal = -1;
     c.y = this.city.ground(x, z).y;
     c.model.root.visible = true;
     c.model.root.rotation.order = "YXZ";
     c.model.root.position.set(x, c.y, z);
     c.model.root.rotation.y = yaw;
+    c.model.setSiren(null);
   }
 
-  /** Put a unit on a junction near the player, preferably behind them. */
-  spawn(t: Target, chasing: boolean, min = 60, max = 150) {
+  /** Spawn a pooled unit on a road, out of the player's face and preferably out of sight. */
+  spawn(t: Target, chasing: boolean, min = 70, max = 170) {
     const free = this.cops.filter((q) => !q.active);
-    // from heat 4 the heavy SUVs are sent first
+    if (!free.length) return false;
     const c = (this.stars >= 4 && free.find((q) => (q.id - 11) % 3 === 2)) || free[0];
-    if (!c) return false;
+    const net = this.city.net;
     const fx = Math.sin(t.yaw), fz = Math.cos(t.yaw);
-    let best: { x: number; z: number; score: number } | null = null;
-    for (const n of this.city.net.nodes) {
-      const d = Math.hypot(n.x - t.x, n.z - t.z);
-      if (d < min || d > max || this.cops.some((o) => o.active && Math.hypot(o.x - n.x, o.z - n.z) < 10)) continue;
-      const front = ((n.x - t.x) * fx + (n.z - t.z) * fz) / d;
-      const score = d + front * 45 + Math.random() * 40;
-      if (!best || score < best.score) best = { x: n.x, z: n.z, score };
-    }
-    if (!best) {
-      // long mountain roads have few junctions: use any stretch of road out of the player's face
-      for (let k = 0; k < 6 && !best; k++) {
-        const q = this.city.net.randomPoint(t.x, t.z, min, max + 60, 80);
-        if (q && q.e.kind !== "track" && ((q.x - t.x) * fx + (q.z - t.z) * fz < 30 || k > 3) && !this.cops.some((o) => o.active && Math.hypot(o.x - q.x, o.z - q.z) < 10)) best = { x: q.x, z: q.z, score: 0 };
-      }
+    const lowest = Math.max(min, chasing ? 65 : 35);
+    let best: { x: number; z: number; yaw: number; edge: number; score: number } | null = null;
+    for (let k = 0; k < 70; k++) {
+      const e = net.edges[Math.floor(Math.random() * net.edges.length)];
+      if (!e || e.len < 42 || e.kind === "track") continue;
+      const s = 14 + Math.random() * (e.len - 28);
+      const p = net.at(e, s);
+      const d = Math.hypot(p.x - t.x, p.z - t.z);
+      if (d < lowest || d > max) continue;
+      if (this.city.colliders.hit(p.x, p.z, 1.45, this.hit)) continue;
+      if (this.cops.some((o) => o.active && Math.hypot(o.x - p.x, o.z - p.z) < 12)) continue;
+      const visible = this.city.colliders.lineOfSight(t.x, t.z, p.x, p.z);
+      if (visible && d < (chasing ? 150 : 75)) continue;
+      const front = ((p.x - t.x) * fx + (p.z - t.z) * fz) / Math.max(1, d);
+      const score = d + front * 55 + (visible ? 90 : 0) + Math.random() * 35;
+      const bearing = Math.atan2(t.x - p.x, t.z - p.z);
+      // Spawn facing along the road, not straight at the suspect. A perpendicular
+      // spawn heading makes the first integrated step leave the roadway.
+      const yaw = Math.cos(wrap(p.yaw - bearing)) >= 0 ? p.yaw : wrap(p.yaw + Math.PI);
+      if (!best || score < best.score) best = { x: p.x, z: p.z, yaw, edge: e.id, score };
     }
     if (!best) return false;
-    this.activate(c, best.x, best.z, Math.atan2(t.x - best.x, t.z - best.z), chasing);
+    this.activate(c, best.x, best.z, best.yaw, chasing);
+    c.edge = best.edge;
     return true;
   }
 
   addHeat(v: number) {
     if (this.grace > 0 && v > 0) v *= 0.25;
-    this.heat = THREE.MathUtils.clamp(this.heat + v, 0, 100);
+    this.heat = clamp(this.heat + v, 0, 100);
+    this.stars = this.starsFor(this.heat);
+  }
+
+  /** Repair spots and other player actions can help an already-lost pursuit. */
+  assistEscape(amount: number) {
+    if (this.pursuit === "searching") this.searchTime += amount * this.searchDuration();
+    else if (this.pursuit === "cooldown") this.cooldown = clamp(this.cooldown + amount, 0, 1);
   }
 
   private starsFor(h: number) {
     let s = 0;
-    for (let i = 1; i <= 5; i++) if (h >= STAR_AT[i]) s = i;
+    for (let i = 1; i <= 5; i++) if (h >= HEAT_THRESHOLDS[i]) s = i;
     return s;
+  }
+  private profile() { return HEAT_PROFILES[this.stars]; }
+  private syncHeat() {
+    this.stars = this.starsFor(this.heat);
+    if (this.stars > this.announcedStars) {
+      this.announcedStars = this.stars;
+      this.events.heat(this.stars);
+      if (this.pursuit !== "none") {
+        this.roleShift = (this.roleShift + 1) % 4;
+        this.assignRoles();
+      }
+    } else if (this.stars < this.announcedStars) this.announcedStars = this.stars;
   }
 
   private targetUnits() {
-    if (this.stars === 0) return 2;
-    const m = this.difficulty === "rookie" ? 0.7 : this.difficulty === "legend" ? 1.3 : 1;
-    return Math.min(10, Math.round([0, 2, 3, 5, 6, 8][this.stars] * m) + (this.stars > 0 ? Math.round(this.skill * 2) : 0));
+    const p = this.profile();
+    if (this.pursuit === "none" && this.stars === 0) return 2;
+    const m = this.difficulty === "rookie" ? 0.78 : this.difficulty === "legend" ? 1.15 : 1;
+    return Math.min(10, Math.max(1, Math.round(p.units * m) + (this.pursuit !== "none" ? Math.round(this.skill) : 0)));
   }
+  private searchDuration() {
+    const m = this.difficulty === "rookie" ? 1.15 : this.difficulty === "legend" ? 0.88 : 1;
+    return Math.max(4, this.profile().search * m);
+  }
+  private escapeDuration() { return 5 + this.stars * 1.25; }
 
-  /** Junction distances to a target junction (cached; units share it). */
-  private distances(goal: number) {
-    let d = this.distCache.get(goal);
-    if (d) return d;
-    const net = this.city.net;
-    d = new Array<number>(net.nodes.length).fill(Infinity);
-    d[goal] = 0;
-    const open = [goal];
-    while (open.length) {
-      let bi = 0;
-      for (let i = 1; i < open.length; i++) if (d[open[i]] < d[open[bi]]) bi = i;
-      const n = open[bi];
-      open[bi] = open[open.length - 1];
-      open.pop();
-      for (const id of net.nodes[n].edges) {
-        const e = net.edges[id], m = net.other(e, n);
-        if (d[n] + e.len < d[m]) {
-          d[m] = d[n] + e.len;
-          if (!open.includes(m)) open.push(m);
-        }
-      }
+  private say(who: string, text: string, force = false) {
+    if (!force && this.radioCd > 0) return;
+    this.events.radio(who, text);
+    this.radioCd = 2.4;
+  }
+  private assignRoles() {
+    for (const c of this.cops) {
+      if (!c.active) continue;
+      c.role = this.stars >= 2 ? (c.id + this.roleShift) % 4 : c.id % 2;
     }
-    if (this.distCache.size > 24) this.distCache.clear();
-    this.distCache.set(goal, d);
-    return d;
   }
 
-  private nearestNode(x: number, z: number) {
-    let best = 0, bd = Infinity;
-    this.city.net.nodes.forEach((n, i) => {
-      const d = (n.x - x) ** 2 + (n.z - z) ** 2;
-      if (d < bd) { bd = d; best = i; }
-    });
-    return best;
+  private startPursuit(t: Target) {
+    if (this.pursuit !== "none") return;
+    this.pursuit = "chase";
+    this.unseen = this.searchTime = this.cooldown = 0;
+    this.lastSeen.x = t.x; this.lastSeen.z = t.z;
+    this.memoryAge = 0; this.memoryHeading = t.yaw; this.memorySpeed = t.speed;
+    this.events.popup("PURSUIT STARTED", `${this.profile().name} • ${this.city.streetName(t.x, t.z)}`, "red", true);
+    this.say("DISPATCH", `All units: suspect fleeing ${heading(t.vx, t.vz)} on ${this.city.streetName(t.x, t.z)}.`, true);
+    for (const c of this.cops) if (c.active) c.chasing = true;
+    this.roleShift = (this.roleShift + 1) % 4;
+    this.assignRoles();
+    const initial = Math.min(3, this.profile().units);
+    for (let i = 0; i < initial; i++) this.spawn(t, true, 65, 155);
+    this.spawnT = this.profile().spawn;
+    this.blockT = 14 + Math.random() * 5;
+  }
+  private enterSearching() {
+    this.pursuit = "searching";
+    this.searchTime = 0;
+    this.cooldown = 0;
+    this.events.popup("OUT OF SIGHT", "police are searching your last known position", "cyan");
+    this.say("DISPATCH", `We lost visual near ${this.city.streetName(this.lastSeen.x, this.lastSeen.z)}. Search the area.`);
+  }
+  private reacquire() {
+    const wasLost = this.pursuit !== "chase";
+    this.pursuit = "chase";
+    this.unseen = this.searchTime = this.cooldown = 0;
+    if (wasLost) {
+      this.events.popup("VISUAL CONTACT", "pursuit resumed", "red");
+      this.say("DISPATCH", `Visual again! ${this.city.streetName(this.lastSeen.x, this.lastSeen.z)}, ${heading(Math.sin(this.memoryHeading), Math.cos(this.memoryHeading))}.`);
+    }
+  }
+  private enterCooldown() {
+    this.pursuit = "cooldown";
+    this.cooldown = 0;
+    this.events.popup("SEARCH ENDED", "break contact to reduce heat", "cyan");
+    this.say("DISPATCH", "Search teams are standing down. Suspect is still at large.");
+  }
+  private completeEscape() {
+    const b = Math.round(this.bounty);
+    this.pursuit = "escape";
+    this.cooldown = 1;
+    this.escapeT = 2.4;
+    this.heat = this.stars = this.announcedStars = this.bounty = 0;
+    this.grace = 45;
+    this.blockT = 20;
+    for (const c of this.cops) c.chasing = false;
+    this.removeBlockade();
+    this.heliOn = false;
+    this.events.radio("DISPATCH", "Suspect is gone. All units, stand down.");
+    this.events.evaded(b);
   }
 
   /** Where the player is likely to be: follow the straightest road ahead of them. */
@@ -307,154 +421,256 @@ export class Police {
     return null;
   }
 
-  /** Steering point for a unit that has no direct line to the player: stay on the road network. */
-  private roadTarget(c: Cop, goalX: number, goalZ: number, random: boolean) {
+  private canSee(c: Cop, t: Target) {
+    const d = Math.hypot(c.x - t.x, c.z - t.z);
+    if (d < 11 && (!this.hidden || d < 6)) return true;
+    if (this.hidden && d > 14) return false;
+    const sight = this.profile().sight * (this.pursuit === "searching" ? 0.82 : 1) * (this.hidden ? 0.35 : 1);
+    return d < sight && this.city.colliders.lineOfSight(c.x, c.z, t.x, t.z);
+  }
+
+  /** A short, road-corridor-checked direct segment is useful for close contact. */
+  private canDirect(c: Cop, gx: number, gz: number) {
+    const d = Math.hypot(gx - c.x, gz - c.z);
+    if (d > 46 || !this.city.colliders.lineOfSight(c.x, c.z, gx, gz)) return false;
     const net = this.city.net;
-    const there = net.under(goalX, goalZ, 12) ?? net.nearest(goalX, goalZ, 300);
-    let e = c.edge >= 0 ? net.edges[c.edge] : null;
-    let along = 0, d = Infinity;
-    if (e) {
-      for (let k = 0; k < e.pts.length; k++) {
-        const dd = Math.hypot(e.pts[k].x - c.x, e.pts[k].z - c.z);
-        if (dd < d) { d = dd; along = e.pts[k].s; }
-      }
+    const a = net.under(c.x, c.z, 1.5), b = net.under(gx, gz, 1.5);
+    if (!a || !b || (a.e !== b.e && d > 20)) return false;
+    for (let k = 1; k < 5; k++) {
+      const f = k / 5;
+      if (!net.under(c.x + (gx - c.x) * f, c.z + (gz - c.z) * f, 1.5)) return false;
     }
-    if (!e || d > 16) {
-      const n = net.under(c.x, c.z, 8) ?? net.nearest(c.x, c.z, 200);
-      if (!n) return { x: goalX, z: goalZ, turnIn: 99 };
-      e = n.e;
-      c.edge = e.id;
+    return true;
+  }
+
+  private ensureRoute(c: Cop, gx: number, gz: number, dt: number) {
+    c.routeAge -= dt;
+    const moved = Math.hypot(gx - c.routeGoalX, gz - c.routeGoalZ) > 18;
+    const total = c.route.length ? c.route[c.route.length - 1].s : 0;
+    const finished = c.route.length > 1 && c.routeS >= total - 3;
+    const needs = c.routeAge <= 0 || (c.route.length > 0 && (moved && c.routeAge < 0.45 || finished));
+    if (!needs) return;
+    const route = this.router.plan(c.x, c.z, c.yaw, Math.abs(c.speed), gx, gz);
+    c.routeGoalX = gx; c.routeGoalZ = gz;
+    c.routeAge = 1.15 + (c.id % 5) * 0.17;
+    if (route.length) {
+      c.route = route;
+      c.routeS = 0;
+      const q = this.city.net.under(c.x, c.z, 10) ?? this.city.net.nearest(c.x, c.z, 100);
+      c.edge = q?.e.id ?? -1;
       c.goal = -1;
-      along = n.s;
-    }
-    // already on the right road: drive straight along it to the target
-    if (there && there.e === e && !random) {
-      c.goal = there.s >= along ? e.b : e.a;
-      const look = there.s >= along ? Math.min(there.s, along + 17) : Math.max(there.s, along - 17);
-      const q = net.at(e, look);
-      return { x: q.x, z: q.z, turnIn: 99 };
-    }
-    // road distance from every junction to the target, via either end of its road
-    const viaA = this.distances(there ? there.e.a : this.nearestNode(goalX, goalZ));
-    const viaB = there ? this.distances(there.e.b) : viaA;
-    const toA = there ? there.s : 0, toB = there ? there.e.len - there.s : 0;
-    const dist = (n: number) => Math.min(viaA[n] + toA, viaB[n] + toB);
-    if (c.goal !== e.a && c.goal !== e.b) c.goal = dist(e.a) + along < dist(e.b) + (e.len - along) ? e.a : e.b;
-    const forward = c.goal === e.b;
-    const rest = forward ? e.len - along : along;
-    if (rest < 11) {
-      // choose the next road at this junction
-      const opts = net.nodes[c.goal].edges.filter((id) => id !== e!.id);
-      if (opts.length) {
-        let pickId = opts[0], best = Infinity;
-        for (const id of opts) {
-          const f = net.edges[id];
-          const score = random ? Math.random() : (there && f === there.e ? toA : f.len + dist(net.other(f, c.goal))) + Math.random() * 8;
-          if (score < best) { best = score; pickId = id; }
-        }
-        const f = net.edges[pickId];
-        c.edge = f.id;
-        c.goal = net.other(f, c.goal);
-        e = f;
-        const p = net.at(f, f.b === c.goal ? Math.min(f.len, 15) : Math.max(0, f.len - 15));
-        return { x: p.x, z: p.z, turnIn: rest };
-      }
-      c.goal = net.other(e, c.goal);
-    }
-    const look = c.goal === e.b ? Math.min(e.len, along + 17) : Math.max(0, along - 17);
-    const p = net.at(e, look);
-    const off = (((c.id % 3) - 1) * 2 + (c.chasing ? 0 : 1)) * (c.goal === e.b ? 1 : -1);
-    return { x: p.x - Math.cos(p.yaw) * off, z: p.z + Math.sin(p.yaw) * off, turnIn: rest };
-  }
-
-  damage(c: Cop, amount: number) {
-    if (c.down || !c.active) return;
-    c.hp -= amount;
-    if (c.hp <= 0) {
-      c.down = true;
-      c.chasing = false;
-      c.age = 0;
-      c.spin += (Math.random() - 0.5) * 5;
-      c.model.setSiren(null);
-      this.particles.burst("fire", c.x, 1, c.z, 14, 5);
-      this.particles.burst("debris", c.x, 1, c.z, 24, 12);
-      this.events.takedown(c.x, c.z);
-      this.events.radio("DISPATCH", `Unit ${c.id} is down! Someone get to Unit ${c.id}.`);
-    }
-  }
-
-  private move(c: Cop, dt: number, t: Target, time: number) {
-    const city = this.city;
-    const dist = Math.hypot(t.x - c.x, t.z - c.z);
-    const diffMul = this.difficulty === "rookie" ? 0.87 : this.difficulty === "legend" ? 1.08 : 1;
-    let tx: number, tz: number, base: number;
-    let turnIn = 99;
-    const searching = this.pursuit === "cooldown";
-    const sight = this.hidden ? 14 : searching ? 30 : 85;
-    const direct = c.chasing && dist < sight && city.colliders.lineOfSight(c.x, c.z, t.x, t.z);
-    if (direct) {
-      // each unit has a job: chase, cut the player off, box in from the side, or ram
-      const lead = THREE.MathUtils.clamp(dist / (c.role === 1 ? 30 : 55), 0, c.role === 1 ? 2.4 : 0.85);
-      tx = t.x + t.vx * lead;
-      tz = t.z + t.vz * lead;
-      if (c.role === 2 && t.speed > 4 && dist < 55) {
-        const side = c.id % 2 ? 1 : -1;
-        tx += (-t.vz / t.speed) * 5.5 * side;
-        tz += (t.vx / t.speed) * 5.5 * side;
-      }
     } else {
-      // interceptors head for where the player is going; the rest head for the player (or last sighting)
-      const lead = !searching && c.role === 1 ? this.ahead(t, 70 + t.speed * 1.5) : null;
-      const gx = searching ? this.lastSeen.x : lead ? lead.x : t.x, gz = searching ? this.lastSeen.z : lead ? lead.z : t.z;
-      const atGoal = Math.hypot(gx - c.x, gz - c.z) < 30;
-      const aim = this.roadTarget(c, gx, gz, !c.chasing || (searching && (atGoal || Math.random() < 0.02)));
-      tx = aim.x;
-      tz = aim.z;
-      turnIn = aim.turnIn;
+      c.route = [];
+      c.routeAge = 0.45;
     }
+  }
+
+  /** Return a road point when a unit has crossed the drivable corridor. */
+  private roadRecovery(c: Cop) {
+    const net = this.city.net;
+    if (net.under(c.x, c.z, 0.75)) return null;
+    const near = net.nearest(c.x, c.z, 80);
+    if (!near || near.d <= near.e.half + 0.75) return null;
+    return near;
+  }
+
+  /** Compute a road-following steering target and a safe corner speed. */
+  private steer(c: Cop, gx: number, gz: number, dt: number, maxSpeed: number, allowDirect: boolean) {
+    const recovery = this.roadRecovery(c);
+    if (recovery) {
+      c.route = [];
+      c.routeAge = 0;
+      const diff = wrap(Math.atan2(recovery.x - c.x, recovery.z - c.z) - c.yaw);
+      const base = Math.min(maxSpeed, Math.abs(diff) > 1.1 ? 8 : Math.abs(diff) > 0.45 ? 14 : 22);
+      return { tx: recovery.x, tz: recovery.z, base, cornerCap: base, diff, dist: Math.hypot(gx - c.x, gz - c.z), recovering: true };
+    }
+    let tx = gx, tz = gz, turnIn = 99, turnAngle = 0;
+    let centerX = gx, centerZ = gz;
+    const dist = Math.hypot(gx - c.x, gz - c.z);
+    const goalDiff = wrap(Math.atan2(gx - c.x, gz - c.z) - c.yaw);
+    const direct = allowDirect && Math.abs(goalDiff) < 1.15 && Math.abs(c.speed) < 32 && this.canDirect(c, gx, gz);
+    if (!direct) {
+      this.ensureRoute(c, gx, gz, dt);
+      if (c.route.length) {
+        const projection = this.router.project(c.route, c.x, c.z, c.routeS);
+        c.routeS = projection.s;
+        const total = c.route[c.route.length - 1].s;
+        let look = clamp(7 + Math.abs(c.speed) * 0.25, 8, 20);
+        // Find the next real turn before choosing a lookahead point. Looking
+        // past a junction cuts across the inside corner and leaves the road.
+        for (const q of c.route) {
+          if (q.node < 0 || q.s < c.routeS - 0.5 || q.s > c.routeS + 80) continue;
+          const before = this.router.pointAt(c.route, Math.max(0, q.s - 6));
+          const after = this.router.pointAt(c.route, Math.min(total, q.s + 6));
+          const angle = Math.abs(wrap(after.yaw - before.yaw));
+          if (angle <= 0.35) continue;
+          turnAngle = angle;
+          turnIn = Math.max(0, q.s - c.routeS);
+          break;
+        }
+        if (turnIn < 80 && turnAngle > 0.35) look = Math.min(look, Math.max(2, turnIn - 2));
+        const p = this.router.pointAt(c.route, Math.min(total, c.routeS + look));
+        centerX = p.x; centerZ = p.z;
+        const off = Math.min(1.65 + (c.id % 3) * 0.35, Math.max(0.8, p.half - 1.3));
+        tx = p.x - Math.cos(p.yaw) * off;
+        tz = p.z + Math.sin(p.yaw) * off;
+      } else {
+        // If a route cannot be found, steer back toward the nearest reachable
+        // road point. This is a steering target, never a position assignment.
+        const recovery = this.router.snap(c.x, c.z, 90);
+        if (recovery && Math.hypot(recovery.x - c.x, recovery.z - c.z) > 2) {
+          tx = recovery.x; tz = recovery.z;
+        }
+      }
+    }
+    let base = maxSpeed;
     const diff = wrap(Math.atan2(tx - c.x, tz - c.z) - c.yaw);
-    if (!c.chasing) base = 10;
-    else if (this.stars === 0) base = 0;
-    else base = [0, 36, 42, 48, 53, 58][this.stars] * diffMul * (1 + 0.06 * this.skill) * (c.role === 3 ? 1.05 : 1);
-    if (Math.abs(diff) > 1.1) base = Math.min(base, 11);
+    if (Math.abs(diff) > 1.1) base = Math.min(base, 10);
     else if (Math.abs(diff) > 0.45) base = Math.min(base, 20);
-    if (c.chasing && !direct && turnIn < 24 && Math.abs(diff) > 0.12) base = Math.min(base, searching ? 14 : 22);
-    if (searching && !direct) base = Math.min(base, 22);
-    c.ram -= dt;
-    if (direct) {
-      const front = ((c.x - t.x) * t.vx + (c.z - t.z) * t.vz) / Math.max(1, t.speed);
-      if (dist < 12) base = t.speed + (c.ram > 0 ? (this.stars >= 5 ? 16 : this.stars >= 3 ? 11 : 6) : 2.5);
-      if (front > 3 && dist < 28 && this.stars >= 2 && t.speed > 8) base = t.speed * 0.72;
-      base = Math.max(t.speed < 4 && dist < 9 ? 0 : 12, Math.min(base, t.speed + 19));
-      if (dist < 16 && c.ram < -3.5) c.ram = 1.2;
+    // Keep a moving gap to the unit in front and add a small lateral avoid
+    // vector. Collision response below remains the final authority.
+    const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
+    for (const o of this.cops) {
+      if (o === c || !o.active || o.down) continue;
+      const dx = o.x - c.x, dz = o.z - c.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 11 || d < 0.01) continue;
+      const ahead = dx * fx + dz * fz;
+      const side = dx * fz - dz * fx;
+      if (ahead > 0 && Math.abs(side) < 3.4) base = Math.min(base, Math.max(0, (ahead - 4) * 1.25));
+      if (d < 7.5 && Math.abs(side) < 4) {
+        const sign = side >= 0 ? 1 : -1;
+        const push = (7.5 - d) * 0.45;
+        tx += fz * sign * push;
+        tz += -fx * sign * push;
+      }
     }
-    if (dist > 95 && c.chasing) base *= 1.12;
+    // Never let a crowd-avoidance vector become an off-road steering target.
+    if (!this.city.net.under(tx, tz, 1.5)) { tx = centerX; tz = centerZ; }
+    const finalDiff = wrap(Math.atan2(tx - c.x, tz - c.z) - c.yaw);
+    const headingCap = Math.abs(finalDiff) > 1.1 ? 10 : Math.abs(finalDiff) > 0.45 ? 20 : maxSpeed;
+    const turnCap = turnIn < 80 && turnAngle > 0.35
+      ? Math.max(7, Math.sqrt(2 * 10 * Math.max(0, turnIn - 3)))
+      : maxSpeed;
+    const cornerCap = Math.min(headingCap, turnCap);
+    base = Math.min(base, cornerCap);
+    return { tx, tz, base, cornerCap, diff: finalDiff, dist };
+  }
+
+  /** Integrate one fixed step. No route projection or collision correction assigns a new world position. */
+  private integrate(c: Cop, dt: number, time: number, base: number, diff: number, goalDist: number) {
+    c.ram -= dt;
     if (c.reverse > 0) {
       c.reverse -= dt;
-      base = -9;
+      base = -8;
     }
-    c.speed += THREE.MathUtils.clamp(base - c.speed, -34 * dt, (14 + this.stars * 1.8) * dt);
+    const braking = Math.abs(diff) > 1.1 || base < 0 ? 55 : 34;
+    c.speed += clamp(base - c.speed, -braking * dt, (14 + this.stars * 1.8) * dt);
     const rate = 2.9 - Math.min(1, Math.abs(c.speed) / 60);
-    const steer = THREE.MathUtils.clamp(diff, -rate * dt, rate * dt) * THREE.MathUtils.clamp(Math.abs(c.speed) / 5, 0.15, 1);
+    const steer = clamp(diff, -rate * dt, rate * dt) * clamp(Math.abs(c.speed) / 5, 0.15, 1);
     c.yaw += (c.reverse > 0 ? -steer : steer) + c.spin * dt;
     c.spin *= Math.exp(-3 * dt);
     const grip = Math.min(1, dt * 6.5);
     c.vx += (Math.sin(c.yaw) * c.speed - c.vx) * grip;
     c.vz += (Math.cos(c.yaw) * c.speed - c.vz) * grip;
-    model: {
-      const m = c.model;
-      m.spin(c.speed * dt, THREE.MathUtils.clamp(diff, -0.45, 0.45));
-      m.setBrake(base < c.speed - 4);
-      m.setSiren(c.chasing && this.stars > 0 ? time + c.id * 0.37 : null);
-      break model;
+    c.x += c.vx * dt;
+    c.z += c.vz * dt;
+    this.collideWorld(c);
+    // A crowded junction can shove a unit sideways. Recover with velocity and
+    // a fresh route, never by assigning the car to the nearest road point.
+    const recovery = this.roadRecovery(c);
+    if (recovery) {
+      c.route = [];
+      c.routeAge = 0;
+      const d = Math.hypot(recovery.x - c.x, recovery.z - c.z);
+      if (d > 0.1) {
+        const pull = Math.min(10, d * 1.1) * dt;
+        c.vx += ((recovery.x - c.x) / d) * pull;
+        c.vz += ((recovery.z - c.z) / d) * pull;
+      }
     }
-    if (c.chasing && c.reverse <= 0 && Math.hypot(c.vx, c.vz) < 2.5 && dist > 8 && this.stars > 0) c.stuck += dt;
+    const g = this.city.ground(c.x, c.z).y;
+    c.y += (g - c.y) * Math.min(1, dt * 12);
+    const slope = this.city.ground(c.x + Math.sin(c.yaw) * 2, c.z + Math.cos(c.yaw) * 2).y - g;
+    c.model.root.position.set(c.x, c.y, c.z);
+    c.model.root.rotation.set(-Math.atan2(clamp(slope, -1, 1), 2), c.yaw, 0);
+    c.model.spin(c.speed * dt, clamp(diff, -0.45, 0.45));
+    c.model.setBrake(base < c.speed - 4 || c.reverse > 0);
+    c.model.setSiren(c.chasing && this.stars > 0 && this.pursuit !== "escape" ? time + c.id * 0.37 : null);
+
+    if (base > 4 && goalDist > 8 && Math.hypot(c.vx, c.vz) < 2.2 && c.reverse <= 0) c.stuck += dt;
     else c.stuck = Math.max(0, c.stuck - dt);
-    if (c.stuck > 1.1) {
-      c.reverse = 1.1;
+    if (c.stuck > 1.15) {
+      c.reverse = 1.05;
       c.stuck = 0;
+      c.route = [];
+      c.routeAge = 0;
       c.edge = c.goal = -1;
     }
+  }
+
+  private move(c: Cop, dt: number, t: Target, time: number) {
+    const dist = Math.hypot(t.x - c.x, t.z - c.z);
+    const diffMul = this.difficulty === "rookie" ? 0.87 : this.difficulty === "legend" ? 1.08 : 1;
+    let gx = t.x, gz = t.z, maxSpeed = 10, allowDirect = false;
+    if (this.pursuit === "none" || !c.chasing) {
+      // Patrols use the same router but roam between road points; they do not
+      // turn normal driving into an automatic pursuit.
+      c.searchT -= dt;
+      if (c.searchT <= 0 || Math.hypot(c.searchX - c.x, c.searchZ - c.z) < 12) {
+        const q = this.city.net.randomPoint(t.x, t.z, 45, 125, 24) ?? this.ahead(t, 65);
+        c.searchX = q?.x ?? t.x; c.searchZ = q?.z ?? t.z;
+        c.searchT = 7 + (c.id % 4) * 1.3;
+      }
+      gx = c.searchX; gz = c.searchZ;
+    } else if (this.pursuit === "searching" || this.pursuit === "cooldown") {
+      gx = this.lastSeen.x; gz = this.lastSeen.z;
+      c.searchT -= dt;
+      const atMemory = Math.hypot(gx - c.x, gz - c.z) < 24;
+      if (c.searchT <= 0 || atMemory) {
+        const q = this.city.net.randomPoint(this.lastSeen.x, this.lastSeen.z, 25, 90, 28)
+          ?? this.ahead({ x: this.lastSeen.x, z: this.lastSeen.z, vx: 0, vz: 0, yaw: this.memoryHeading, speed: this.memorySpeed }, 45);
+        c.searchX = q?.x ?? this.lastSeen.x; c.searchZ = q?.z ?? this.lastSeen.z;
+        c.searchT = 4 + (c.id % 4) * 0.8;
+        gx = c.searchX; gz = c.searchZ;
+      }
+      maxSpeed = Math.min(24, this.profile().speed * 0.55);
+      allowDirect = true;
+    } else {
+      // Interceptors use a continuous velocity lead. Hopping between ahead()
+      // roads every frame can switch junction branches and destabilize routing.
+      // Flankers take a side target, which is snapped by the router below.
+      if (c.role === 2 && t.speed > 5) {
+        const lead = this.ahead(t, 35 + t.speed) ?? { x: t.x, z: t.z };
+        const side = (c.id % 2 ? 1 : -1) * 12;
+        const inv = 1 / Math.max(1, t.speed);
+        gx = lead.x - t.vz * inv * side;
+        gz = lead.z + t.vx * inv * side;
+      } else {
+        const lead = clamp(dist / 55, 0, 0.8);
+        gx = t.x + t.vx * lead; gz = t.z + t.vz * lead;
+      }
+      maxSpeed = this.profile().speed * diffMul * (1 + this.skill * 0.06) * (c.role === 3 ? 1.06 : 1);
+      allowDirect = true;
+    }
+    const s = this.steer(c, gx, gz, dt, maxSpeed, allowDirect);
+    let base = s.base;
+    let pursuitCap = maxSpeed;
+    const targetAhead = Math.abs(wrap(Math.atan2(t.x - c.x, t.z - c.z) - c.yaw)) < 1.0;
+    if (this.pursuit === "chase" && c.chasing) {
+      if (dist < 16 && t.speed < 4) base = 0;
+      // Match the suspect's speed on approach instead of overshooting them at
+      // the profile's maximum speed. The cap tightens with remaining distance.
+      if (dist < 80) pursuitCap = Math.min(pursuitCap, Math.max(6, t.speed + Math.sqrt(16 * Math.max(0, dist - 6))));
+      if (dist > 100) base *= 1.08;
+      c.ram -= dt;
+      if (dist < 16 && c.ram < -3.5) c.ram = 1.2;
+      if (dist < 12 && c.ram > 0 && this.stars >= 3 && targetAhead) base = Math.max(base, t.speed + (this.stars >= 5 ? 13 : 7));
+    }
+    // Pursuit/ram modifiers must not cancel a recovery or corner speed cap.
+    base = Math.min(base, pursuitCap, s.cornerCap);
+    this.integrate(c, dt, time, base, s.diff, s.dist);
+    if (c.hp < 45 && Math.random() < dt * 10) this.particles.emit("smoke", c.x + Math.sin(c.yaw) * 1.7, 1, c.z + Math.cos(c.yaw) * 1.7, 0, 1.2, 0, 0.8);
   }
 
   private collideWorld(c: Cop) {
@@ -462,8 +678,10 @@ export class Police {
       const px = c.x + Math.sin(c.yaw) * s, pz = c.z + Math.cos(c.yaw) * s;
       if (!this.city.colliders.hit(px, pz, 1.0, this.hit)) continue;
       const { nx, nz, pen } = this.hit;
-      c.x += nx * pen;
-      c.z += nz * pen;
+      const push = Math.min(pen, 0.35);
+      // World contacts use the same on-road guard as unit contacts; never teleport
+      // a pursuing car across a pavement or into a building.
+      this.shiftVehicle(c, nx * push, nz * push);
       const vn = c.vx * nx + c.vz * nz;
       if (vn < 0) {
         c.vx -= nx * vn * 1.3;
@@ -477,257 +695,414 @@ export class Police {
     }
   }
 
+  damage(c: Cop, amount: number) {
+    if (c.down || !c.active) return;
+    c.hp -= amount;
+    // Damage is visible on the existing painted model as well as in particles.
+    if (c.hp < 55) c.model.paintMat.color.setRGB(0.055 + c.hp / 1800, 0.065 + c.hp / 2200, 0.08 + c.hp / 2600);
+    if (c.hp <= 0) {
+      c.down = true;
+      c.chasing = false;
+      c.age = 0;
+      c.spin += (Math.random() - 0.5) * 5;
+      c.model.setSiren(null);
+      this.particles.burst("fire", c.x, 1, c.z, 14, 5);
+      this.particles.burst("debris", c.x, 1, c.z, 24, 12);
+      this.events.takedown(c.x, c.z);
+      this.events.radio("DISPATCH", `Unit ${c.id} is down! Someone get to Unit ${c.id}.`);
+    }
+  }
+
+  /** Fixed-step wrapper keeps AI behavior independent of render frame rate. */
   update(dt: number, time: number, t: Target, traffic: Traffic, active: boolean) {
     if (!this.enabled) return;
-    const city = this.city;
-    const prev = this.stars;
-    this.stars = this.starsFor(this.heat);
-    if (this.stars > prev && this.stars > 0) this.events.heat(this.stars);
+    this.playerPos.x = t.x; this.playerPos.z = t.z;
+    this.accumulator = Math.min(0.2, this.accumulator + Math.max(0, dt));
+    const step = 1 / 60;
+    let count = 0;
+    while (this.accumulator + 1e-7 >= step && count < 8) {
+      this.step(step, time, t, traffic, active);
+      this.accumulator -= step;
+      count++;
+    }
+    if (count === 8) this.accumulator = 0;
+  }
+
+  private step(dt: number, time: number, t: Target, traffic: Traffic, active: boolean) {
+    this.radioCd = Math.max(0, this.radioCd - dt);
+    this.syncHeat();
     this.grace = Math.max(0, this.grace - dt);
-    // tunnels, car parks and safehouses (when you're crawling or stopped) all hide you
-    const safe = t.speed < 6 && city.safehouses.some((s) => Math.hypot(s.x - t.x, s.z - t.z) < 9);
-    this.hidden = !!city.covered(t.x, t.z) || safe;
+    const safe = t.speed < 6 && this.city.safehouses.some((s) => Math.hypot(s.x - t.x, s.z - t.z) < 9);
+    this.hidden = !!this.city.covered(t.x, t.z) || safe;
     this.inSafehouse = safe;
 
-    // ---- visibility and pursuit state (a roof hides you from anyone who is not right next to you)
-    let seen = !this.hidden && this.heliOn && Math.hypot(this.heliPos.x - t.x, this.heliPos.z - t.z) < 46;
-    for (const c of this.cops) {
-      if (!c.active || c.down || seen) continue;
-      const d = Math.hypot(c.x - t.x, c.z - t.z);
-      if (this.hidden && d > 14) continue;
-      if (d < 22 || (d < 100 && city.colliders.lineOfSight(c.x, c.z, t.x, t.z))) {
-        if (this.stars > 0) c.chasing = true;
-        if (c.chasing) seen = true;
-        else if (d < 34 && t.speed > 36 && active && this.grace <= 0) {
-          this.addHeat(14);
+    if (active && this.pursuit === "none" && this.stars > 0 && this.grace <= 0) this.startPursuit(t);
+
+    // Patrols can notice a speeder, but normal driving does not create heat.
+    if (active && this.pursuit === "none" && this.stars === 0 && this.grace <= 0 && !this.hidden) {
+      for (const c of this.cops) {
+        if (!c.active || c.down) continue;
+        const d = Math.hypot(c.x - t.x, c.z - t.z);
+        if (d < 34 && t.speed > 30 && this.city.colliders.lineOfSight(c.x, c.z, t.x, t.z)) {
+          this.addHeat(14 + this.stars * 2);
           c.chasing = true;
-          this.events.radio(`UNIT ${c.id}`, `I've got a speeder on ${city.streetName(t.x, t.z)}. Going after them.`);
-        }
-      }
-    }
-    if (seen) {
-      this.lastSeen.x = t.x;
-      this.lastSeen.z = t.z;
-    }
-    if (!active) seen = true;
-    if (this.pursuit === "none") {
-      if (this.stars > 0) {
-        this.pursuit = "chase";
-        this.unseen = 0;
-        this.events.radio("DISPATCH", `All units: suspect fleeing ${heading(t.vx, t.vz)} on ${city.streetName(t.x, t.z)}.`);
-        for (const c of this.cops) if (c.active) c.chasing = true;
-        // make the opening moment tense: a fresh unit right on your tail
-        this.roleShift = (this.roleShift + 1) % 4;
-        for (const c of this.cops) c.role = (c.id + this.roleShift) % 4;
-        this.spawn(t, true, 45, 95);
-        if (this.difficulty !== "rookie") this.spawn(t, true, 90, 160);
-      }
-    } else if (this.pursuit === "chase") {
-      this.unseen = seen ? 0 : this.unseen + dt;
-      if (active) {
-        this.addHeat((seen ? 0.32 : 0) * dt);
-        this.bounty += dt * (12 + this.stars * this.stars * 9);
-      }
-      if (this.unseen > 3.5) {
-        this.pursuit = "cooldown";
-        this.cooldown = 0;
-        this.events.popup("OUT OF SIGHT", "stay hidden to shake them", "cyan");
-        this.events.radio("DISPATCH", `We lost visual near ${city.streetName(t.x, t.z)}. Start searching.`);
-      }
-    } else {
-      if (seen) {
-        this.pursuit = "chase";
-        this.unseen = 0;
-        this.cooldown = 0;
-        this.events.radio("DISPATCH", `Visual again! ${city.streetName(t.x, t.z)}, ${heading(t.vx, t.vz)}.`);
-      } else {
-        this.cooldown += (dt / (9 + this.stars * 2.6)) * (this.inSafehouse ? 3 : 1);
-        if (this.cooldown >= 1) {
-          const b = Math.round(this.bounty);
-          this.pursuit = "none";
-          this.heat = this.stars = this.bounty = this.cooldown = 0;
-          for (const c of this.cops) c.chasing = false;
-          this.removeBlockade();
-          this.events.radio("DISPATCH", "Suspect is gone. All units, stand down.");
-          this.events.evaded(b);
-          this.grace = 45;
+          this.events.radio(`UNIT ${c.id}`, `I've got a speeder on ${this.city.streetName(t.x, t.z)}. Going after them.`);
+          this.startPursuit(t);
+          break;
         }
       }
     }
 
-    // ---- reinforcements
+    let seen = false;
+    if (active && this.pursuit !== "none") {
+      for (const c of this.cops) {
+        if (!c.active || c.down) continue;
+        if (this.canSee(c, t)) { seen = true; break; }
+      }
+      if (!seen && this.heliOn && (!this.hidden || Math.hypot(this.heliPos.x - t.x, this.heliPos.z - t.z) < 12)
+        && Math.hypot(this.heliPos.x - t.x, this.heliPos.z - t.z) < 46) seen = true;
+    }
+    if (seen) {
+      this.lastSeen.x = t.x; this.lastSeen.z = t.z;
+      this.memoryAge = 0; this.memoryHeading = t.yaw; this.memorySpeed = t.speed;
+      this.unseen = 0;
+    } else {
+      this.memoryAge += dt;
+      if (active && this.pursuit !== "none") this.unseen += dt;
+    }
+    if (!active) {
+      for (const c of this.cops) if (c.active && !c.down) c.chasing = false;
+    } else if (this.pursuit === "none") {
+      // Heat can be awarded by missions or crimes while no unit has visual.
+      if (this.stars > 0 && this.grace <= 0) this.startPursuit(t);
+    } else if (this.pursuit === "chase") {
+      if (seen) {
+        this.addHeat(0.12 * dt);
+        this.bounty += dt * (12 + this.stars * this.stars * 9);
+      } else if (this.unseen > 2.2) this.enterSearching();
+    } else if (this.pursuit === "searching") {
+      if (seen) this.reacquire();
+      else {
+        this.searchTime += dt * (this.inSafehouse ? 1.8 : this.hidden ? 1.25 : 1);
+        if (this.searchTime >= this.searchDuration()) this.enterCooldown();
+      }
+    } else if (this.pursuit === "cooldown") {
+      if (seen && !this.hidden) this.reacquire();
+      else {
+        const rate = (this.inSafehouse ? 2.2 : this.hidden ? 1.5 : 1) * (this.memoryAge > 12 ? 1.15 : 1);
+        this.cooldown = clamp(this.cooldown + dt / this.escapeDuration() * rate, 0, 1);
+        this.addHeat(-(8 + this.stars * 2) * dt * rate);
+        if (this.cooldown >= 1) this.completeEscape();
+      }
+    } else if (this.pursuit === "escape") {
+      this.escapeT -= dt;
+      if (this.escapeT <= 0) {
+        this.pursuit = "none";
+        this.cooldown = 0;
+        this.unseen = 0;
+        for (const c of this.cops) c.chasing = false;
+      }
+    }
+
+    // Reinforcements are bounded by the ten-unit pool and a per-heat timer.
     this.spawnT -= dt;
-    const live = this.cops.filter((c) => c.active && !c.down);
-    if (active && live.length < this.targetUnits() && this.spawnT <= 0) {
-      this.spawn(t, this.stars > 0);
-      this.spawnT = this.stars >= 4 ? 1.4 : 2.4;
+    let live = 0;
+    for (const c of this.cops) if (c.active && !c.down) live++;
+    if (active && this.pursuit !== "escape" && live < this.targetUnits() && this.spawnT <= 0) {
+      const searching = this.pursuit === "searching" || this.pursuit === "cooldown";
+      const spawnTarget = searching ? {
+        x: this.lastSeen.x, z: this.lastSeen.z, vx: 0, vz: 0,
+        yaw: this.memoryHeading, speed: this.memorySpeed,
+      } : t;
+      if (this.spawn(spawnTarget, this.stars > 0 && this.pursuit !== "none")) this.spawnT = this.profile().spawn;
+      else this.spawnT = 0.8;
     }
 
     for (const c of this.cops) {
       if (!c.active) continue;
       const dist = Math.hypot(c.x - t.x, c.z - t.z);
       c.hitCd -= dt;
+      c.age += dt;
       if (c.down) {
-        c.age += dt;
         const k = Math.exp(-1.4 * dt);
-        c.vx *= k;
-        c.vz *= k;
+        c.vx *= k; c.vz *= k;
         c.yaw += c.spin * dt;
         c.spin *= k;
+        c.x += c.vx * dt; c.z += c.vz * dt;
+        this.collideWorld(c);
+        const g = this.city.ground(c.x, c.z).y;
+        c.y += (g - c.y) * Math.min(1, dt * 12);
+        c.model.root.position.set(c.x, c.y, c.z);
+        c.model.root.rotation.set(0, c.yaw, 0);
         if (Math.random() < dt * 9) this.particles.emit("smoke", c.x, 1.3, c.z, 0, 1.6, 0, 1.3);
         if (c.age < 5 && Math.random() < dt * 14) this.particles.emit("fire", c.x + Math.sin(c.yaw) * 1.6, 1, c.z + Math.cos(c.yaw) * 1.6, 0, 1, 0, 0.8);
         if (c.age > 14 && dist > 55) this.deactivate(c);
       } else {
-        this.move(c, dt, t, time);
-        if (c.hp < 45 && Math.random() < dt * 10) this.particles.emit("smoke", c.x + Math.sin(c.yaw) * 1.7, 1, c.z + Math.cos(c.yaw) * 1.7, 0, 1.2, 0, 0.8);
-        if (dist > 270 || (!c.chasing && this.stars === 0 && dist > 200)) this.deactivate(c);
+        if (this.pursuit === "escape") {
+          c.chasing = false;
+          c.speed *= Math.exp(-2 * dt);
+          c.vx *= Math.exp(-2 * dt); c.vz *= Math.exp(-2 * dt);
+        } else this.move(c, dt, t, time);
+        if (dist > 360 || (this.pursuit === "none" && dist > 240)) this.deactivate(c);
       }
-      c.x += c.vx * dt;
-      c.z += c.vz * dt;
-      this.collideWorld(c);
-      if (!c.down) {
-        for (const _ of city.props.hit(c.x, c.z, 1.35, c.vx, c.vz)) this.particles.burst("debris", c.x, 0.8, c.z, 4, 7);
-      }
-      const g = city.ground(c.x, c.z).y;
-      c.y += (g - c.y) * Math.min(1, dt * 12);
-      const slope = this.city.ground(c.x + Math.sin(c.yaw) * 2, c.z + Math.cos(c.yaw) * 2).y - g;
-      c.model.root.position.set(c.x, c.y, c.z);
-      c.model.root.rotation.set(-Math.atan2(THREE.MathUtils.clamp(slope, -1, 1), 2), c.yaw, 0);
+      if (!c.down && c.active) for (const _ of this.city.props.hit(c.x, c.z, 1.35, c.vx, c.vz)) this.particles.burst("debris", c.x, 0.8, c.z, 4, 7);
     }
 
-    // ---- units vs units / traffic
-    for (let i = 0; i < this.cops.length; i++) {
-      const a = this.cops[i];
-      if (!a.active) continue;
-      for (let j = i + 1; j < this.cops.length; j++) {
-        const b = this.cops[j];
-        if (!b.active || !vehicleContact(a.x, a.z, a.yaw, b.x, b.z, b.yaw, this.hit)) continue;
-        const { nx, nz, pen } = this.hit;
-        a.x += nx * pen * 0.5;
-        a.z += nz * pen * 0.5;
-        b.x -= nx * pen * 0.5;
-        b.z -= nz * pen * 0.5;
-      }
-      for (const car of traffic.cars) {
-        if (!car.active || !vehicleContact(a.x, a.z, a.yaw, car.x, car.z, car.yaw, this.hit)) continue;
-        const sp = Math.hypot(a.vx, a.vz);
-        a.x += this.hit.nx * this.hit.pen * 0.5;
-        a.z += this.hit.nz * this.hit.pen * 0.5;
-        traffic.knock(car, -this.hit.nx * (2 + sp * 0.3), -this.hit.nz * (2 + sp * 0.3), (Math.random() - 0.5) * 3);
-        if (sp > 15) {
-          a.speed *= 0.82;
-          this.damage(a, sp * 0.3);
-          this.particles.burst("spark", car.x, 0.8, car.z, 10, 9);
-        }
-      }
-    }
-
+    this.resolveUnitCollisions();
+    this.resolveTrafficCollisions(traffic);
+    this.updateFreeBlockers(dt);
     this.updateBlockade(dt, time, t, active);
     this.updateHeli(dt, time, t);
   }
 
+  private shiftVehicle(c: Cop, dx: number, dz: number) {
+    const ox = c.x, oz = c.z;
+    c.x += dx; c.z += dz;
+    // Collision response is not allowed to become an off-road teleport.
+    if (!this.city.net.under(c.x, c.z, 0) && this.city.net.under(ox, oz, 0)) {
+      c.x = ox; c.z = oz;
+    }
+  }
+
+  private resolveUnitCollisions() {
+    const all = [...this.cops, ...this.blockers];
+    const parked = (c: Cop) => this.blockade?.cars.some((car) => car.cop === c && car.arrived) ?? false;
+    for (let i = 0; i < all.length; i++) {
+      const a = all[i];
+      if (!a.active) continue;
+      for (let j = i + 1; j < all.length; j++) {
+        const b = all[j];
+        if (!b.active || !vehicleContact(a.x, a.z, a.yaw, b.x, b.z, b.yaw, this.hit)) continue;
+        const aParked = parked(a), bParked = parked(b);
+        if (aParked && bParked) continue;
+        const { nx, nz, pen } = this.hit;
+        const push = Math.min(pen * 0.25, 0.1);
+        if (!aParked) this.shiftVehicle(a, nx * push * (bParked ? 2 : 1), nz * push * (bParked ? 2 : 1));
+        if (!bParked) this.shiftVehicle(b, -nx * push * (aParked ? 2 : 1), -nz * push * (aParked ? 2 : 1));
+        const rv = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
+        if (rv < 0) {
+          const impulse = -rv * 0.32;
+          if (!aParked) { a.vx += nx * impulse; a.vz += nz * impulse; }
+          if (!bParked) { b.vx -= nx * impulse; b.vz -= nz * impulse; }
+          if (-rv > 12 && a.hitCd <= 0) { a.hitCd = 0.6; this.damage(a, (-rv - 8) * 0.8); }
+        }
+      }
+    }
+  }
+
+  private resolveTrafficCollisions(traffic: Traffic) {
+    for (const a of this.cops) {
+      if (!a.active || a.down) continue;
+      for (const car of traffic.cars) {
+        if (!car.active || !vehicleContact(a.x, a.z, a.yaw, car.x, car.z, car.yaw, this.hit)) continue;
+        const sp = Math.hypot(a.vx, a.vz);
+        const push = Math.min(this.hit.pen * 0.25, 0.12);
+        this.shiftVehicle(a, this.hit.nx * push, this.hit.nz * push);
+        traffic.knock(car, -this.hit.nx * (2 + sp * 0.3), -this.hit.nz * (2 + sp * 0.3), (Math.random() - 0.5) * 3);
+        if (sp > 15 && a.hitCd <= 0) {
+          a.hitCd = 0.45;
+          a.speed *= 0.82;
+          this.damage(a, sp * 0.22);
+          this.particles.burst("spark", car.x, 0.8, car.z, 10, 9);
+        }
+      }
+    }
+  }
+
   // ------------------------------------------------------------------ roadblocks
+  private updateFreeBlockers(dt: number) {
+    const assigned = this.blockade?.cars.map((c) => c.cop) ?? [];
+    for (const c of this.blockers) {
+      if (!c.active || assigned.includes(c)) continue;
+      c.age += dt;
+      c.x += c.vx * dt; c.z += c.vz * dt;
+      const k = Math.exp(-1.6 * dt);
+      c.vx *= k; c.vz *= k; c.spin *= k;
+      c.yaw += c.spin * dt;
+      if (Math.hypot(c.vx, c.vz) > 1) this.collideWorld(c);
+      const g = this.city.ground(c.x, c.z).y;
+      c.y += (g - c.y) * Math.min(1, dt * 12);
+      c.model.root.position.set(c.x, c.y, c.z);
+      c.model.root.rotation.set(0, c.yaw, 0);
+      c.model.setSiren(null);
+      if (c.age > 18 && Math.hypot(c.x - this.playerPos.x, c.z - this.playerPos.z) > 100) this.deactivate(c);
+    }
+  }
+
   private updateBlockade(dt: number, time: number, t: Target, active: boolean) {
     const b = this.blockade;
     if (!b) {
       if (active && this.stars >= 3 && this.pursuit === "chase") {
         this.blockT -= dt;
-        if (this.blockT <= 0) this.blockT = this.tryBlockade(t) ? (this.stars >= 5 ? 13 : 19) : 1.5;
+        if (this.blockT <= 0) this.blockT = this.tryBlockade(t) ? 22 + Math.random() * 9 : 2.5;
       }
       return;
     }
     b.age += dt;
-    for (const c of this.blockers) {
+    b.deploy = Math.max(0, b.deploy - dt);
+    const d = Math.hypot(b.x - t.x, b.z - t.z);
+    // If the player arrives before the team is ready, do not deploy spikes or
+    // officers on top of them. Close cars are released, not hidden/teleported.
+    if (!b.ready && d < 65) { this.removeBlockade(); return; }
+    let arrived = 0;
+    for (const car of b.cars) {
+      const c = car.cop;
       if (!c.active) continue;
-      c.x += c.vx * dt;
-      c.z += c.vz * dt;
-      c.yaw += c.spin * dt;
-      const k = Math.exp(-1.6 * dt);
-      c.vx *= k;
-      c.vz *= k;
-      c.spin *= k;
-      if (Math.hypot(c.vx, c.vz) > 1) this.collideWorld(c);
-      c.y = this.city.ground(c.x, c.z).y;
-      c.model.root.position.set(c.x, c.y, c.z);
-      c.model.root.rotation.set(0, c.yaw, 0);
+      const cd = Math.hypot(car.x - c.x, car.z - c.z);
+      if (!car.arrived && cd < 1.25) {
+        car.arrived = true;
+        c.speed = c.vx = c.vz = 0;
+      }
+      if (!car.arrived) {
+        const s = this.steer(c, car.x, car.z, dt, 20, cd < 25);
+        this.integrate(c, dt, time, s.base, s.diff, s.dist);
+      } else {
+        c.speed = c.vx = c.vz = 0;
+        c.yaw += wrap(car.yaw - c.yaw) * Math.min(1, dt * 5);
+        c.model.root.position.set(c.x, c.y, c.z);
+        c.model.root.rotation.set(0, c.yaw, 0);
+      }
       c.model.setSiren(time + c.id * 0.21);
+      if (car.arrived) arrived++;
+    }
+    if (!b.ready && b.deploy <= 0 && arrived === b.cars.length && d > 70) {
+      b.ready = true;
+      this.deployBlockade(b, t);
     }
     b.flares.forEach((f, i) => f.scale.setScalar(1.1 + Math.sin(time * 23 + i * 2.3) * 0.25));
-    if (Math.random() < dt * 16) {
+    if (b.flares.length && Math.random() < dt * 16) {
       const f = b.flares[Math.floor(Math.random() * b.flares.length)];
       this.particles.emit("smoke", f.position.x, 0.4, f.position.z, 0, 0.8, 0, 0.55);
     }
-    const d = Math.hypot(b.x - t.x, b.z - t.z);
-    if (b.age > 40 || d > 165 || (b.age > 8 && d > 100) || this.stars < 3) this.removeBlockade();
+    if (b.age > 45 || (b.ready && (d > 190 || (b.age > 12 && d > 130))) || this.stars < 3) this.removeBlockade();
   }
 
   private tryBlockade(t: Target) {
-    // ahead on the planned route when there is one, otherwise ahead along the road
-    const spot = this.planned?.(110) ?? this.ahead(t, 110);
-    if (!spot || spot.e.kind === "track" || Math.hypot(spot.x - t.x, spot.z - t.z) < 65) return false;
+    if (this.blockade || this.stars < 3 || !this.profile().roadblock) return false;
+    if (!this.blockers.every((c) => !c.active)) return false;
     const net = this.city.net;
-    const along = THREE.MathUtils.clamp(spot.s, 14, spot.e.len - 14);
-    if (spot.e.len < 34) return false;
-    const c0 = net.at(spot.e, along);
-    const travel = Math.cos(c0.yaw - spot.yaw) >= 0 ? c0.yaw : wrap(c0.yaw + Math.PI);
-    // off = sideways from the centre line (positive = left of travel), ds = further along
-    const P = (off: number, ds: number) => ({ x: c0.x + Math.cos(travel) * off + Math.sin(travel) * ds, z: c0.z - Math.sin(travel) * off + Math.cos(travel) * ds });
-    const side = Math.random() < 0.5 ? 1 : -1;
-    [[-side * 4.2, 0, 0.18], [side * 0.9, 1.4, -0.22]].forEach(([off, ds, tilt], k) => {
-      const p = P(off, ds);
-      this.activate(this.blockers[k], p.x, p.z, travel + Math.PI / 2 + tilt, false);
-      this.blockers[k].speed = 0;
+    for (const distance of [140, 170, 110, 200]) {
+      const spot = this.planned?.(distance) ?? this.ahead(t, distance);
+      if (!spot || spot.e.kind === "track" || spot.e.len < 54) continue;
+      const along = clamp(spot.s, 24, spot.e.len - 24);
+      if (along <= 23 || spot.e.len - along <= 23) continue;
+      const c0 = net.at(spot.e, along);
+      const travel = Math.cos(c0.yaw - spot.yaw) >= 0 ? c0.yaw : wrap(c0.yaw + Math.PI);
+      const d = Math.hypot(c0.x - t.x, c0.z - t.z);
+      if (d < 105 || d > 240) continue;
+      // Positive off is the driver's left; the engine's right vector is
+      // (-cos(travel), sin(travel)). Keep the HUD lane name in that convention.
+      const P = (off: number, ds: number) => ({
+        x: c0.x + Math.cos(travel) * off + Math.sin(travel) * ds,
+        z: c0.z - Math.sin(travel) * off + Math.cos(travel) * ds,
+      });
+      const side = Math.random() < 0.5 ? 1 : -1;
+      // Both cars and the spike strip stay on the closed side. The opposite
+      // side remains a real, readable escape lane.
+      const placements = [[-side * 4.2, 0, 0.18], [-side * 1.0, 1.4, -0.22]];
+      let clear = true;
+      for (const [off, ds] of placements) {
+        const p = P(off, ds);
+        if (this.city.colliders.hit(p.x, p.z, 1.3, this.hit) || Math.hypot(p.x - t.x, p.z - t.z) < 80) { clear = false; break; }
+      }
+      if (!clear) continue;
+      const openLane = P(side * 4.5, 0);
+      const openRoad = net.under(openLane.x, openLane.z, 1) ?? net.nearest(openLane.x, openLane.z, 30);
+      if (!openRoad || openRoad.d > openRoad.e.half + 1 || this.city.colliders.hit(openLane.x, openLane.z, 1.4, this.hit)) continue;
+      // If the destination is beyond this edge, require a real alternate road
+      // route. The open lane is still validated by the placement geometry.
+      const beyond = this.ahead(t, Math.min(230, d + 70));
+      if (beyond && beyond.e.id !== spot.e.id) {
+        const alternate = this.router.plan(t.x, t.z, t.yaw, t.speed, beyond.x, beyond.z, spot.e.id, true);
+        if (!alternate.length) continue;
+      }
+      const b: Blockade = {
+        officers: [], x: c0.x, z: c0.z, age: 0, flares: [], cars: [], deploy: 2.2,
+        escapeSide: side, ready: false, spikes: null, edge: spot.e.id, travel,
+      };
+      for (let k = 0; k < placements.length; k++) {
+        const [off, ds, tilt] = placements[k];
+        const p = P(off, ds);
+        // Stage beyond the blockade on the same road, then drive into place.
+        // If that would be too close to the player, stage on the other side.
+        let stageS = clamp(along + 45 + k * 15, 12, spot.e.len - 12);
+        let stage = net.at(spot.e, stageS);
+        if (Math.hypot(stage.x - t.x, stage.z - t.z) < 80) {
+          stageS = clamp(along - 45 - k * 15, 12, spot.e.len - 12);
+          stage = net.at(spot.e, stageS);
+        }
+        const cop = this.blockers[k];
+        const toward = Math.atan2(c0.x - stage.x, c0.z - stage.z);
+        const stageYaw = Math.cos(wrap(stage.yaw - toward)) >= 0 ? stage.yaw : wrap(stage.yaw + Math.PI);
+        this.activate(cop, stage.x, stage.z, stageYaw, false);
+        cop.speed = 14;
+        b.cars.push({ cop, x: p.x, z: p.z, yaw: travel + Math.PI / 2 + tilt, arrived: false });
+      }
+      this.blockade = b;
+      this.events.popup("ROADBLOCK FORMING", `${Math.round(d)} m ahead • leave an escape lane`, "red");
+      this.say("DISPATCH", `Roadblock team moving into position on ${this.city.streetName(c0.x, c0.z)}.`);
+      return true;
+    }
+    return false;
+  }
+
+  private deployBlockade(b: Blockade, t: Target) {
+    const net = this.city.net;
+    const q = net.under(b.x, b.z, 8) ?? net.nearest(b.x, b.z, 30);
+    const travel = b.travel;
+    const P = (off: number, ds: number) => ({
+      x: b.x + Math.cos(travel) * off + Math.sin(travel) * ds,
+      z: b.z - Math.sin(travel) * off + Math.cos(travel) * ds,
     });
     const face = wrap(travel + Math.PI);
-    const officers: Person[] = [];
-    for (const [off, ds] of [[-side * 5, 3.6], [-side * 1.6, 4.4], [side * 1.8, 5]]) {
+    for (const [off, ds] of [[-b.escapeSide * 5, 3.6], [-b.escapeSide * 2.2, 4.4], [-b.escapeSide * 0.6, 5]]) {
       const p = P(off, ds);
       const o = this.people.spawnOfficer(p.x, p.z, face);
-      if (o) {
-        o.mode = o.base = "point";
-        officers.push(o);
-      }
+      if (o) { o.mode = o.base = "point"; b.officers.push(o); }
     }
-    const flares: THREE.Sprite[] = [];
     for (let k = -2; k <= 2; k++) {
       const p = P(k * 2.4, -15);
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glow, color: 0xff3a20, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
-      sp.position.set(p.x, c0.y + 0.25, p.z);
+      sp.position.set(p.x, (q?.y ?? this.city.ground(p.x, p.z).y) + 0.25, p.z);
       this.root.add(sp);
-      flares.push(sp);
+      b.flares.push(sp);
     }
-    let spikes: Blockade["spikes"] = null;
-    if (this.stars >= 4) {
-      const p = P(side * 4.3, -2.2);
-      const across = Math.abs(Math.cos(travel)) > 0.7;
-      spikes = { x: p.x, z: p.z, w: across ? 3.2 : 0.9, d: across ? 0.9 : 3.2, used: false };
-      this.spikeMesh.position.set(p.x, c0.y + 0.01, p.z);
+    if (this.stars >= 4 && this.profile().spikes) {
+      const p = P(-b.escapeSide * 4.3, -2.2);
+      b.spikes = { x: p.x, z: p.z, w: 3.2, d: 0.9, yaw: travel, used: false };
+      this.spikeMesh.position.set(p.x, (q?.y ?? this.city.ground(p.x, p.z).y) + 0.01, p.z);
       this.spikeMesh.rotation.y = travel;
       this.spikeMesh.visible = true;
     }
-    this.blockade = { officers, x: c0.x, z: c0.z, age: 0, flares, spikes };
-    this.events.popup("ROADBLOCK AHEAD", spikes ? "spike strip deployed" : "find the gap or smash through", "red");
-    this.events.radio("DISPATCH", `Roadblock is set on ${this.city.streetName(c0.x, c0.z)}. Box them in.`);
-    return true;
+    const d = Math.round(Math.hypot(b.x - t.x, b.z - t.z));
+    const lane = b.escapeSide > 0 ? "left" : "right";
+    this.events.popup("ROADBLOCK AHEAD", `${d} m • open ${lane} lane`, "red", true);
+    this.say("DISPATCH", `Roadblock is set on ${this.city.streetName(b.x, b.z)}. ${lane === "left" ? "Left" : "Right"} lane is open.`);
   }
 
-  private removeBlockade() {
+  private removeBlockade(force = false) {
     const b = this.blockade;
     if (!b) return;
-    for (const c of this.blockers) this.deactivate(c);
+    for (const car of b.cars) {
+      const c = car.cop;
+      const near = Math.hypot(c.x - this.playerPos.x, c.z - this.playerPos.z) < 80;
+      if (force || !near) this.deactivate(c);
+      else { c.chasing = false; c.speed = 0; c.route = []; c.routeAge = 0; }
+    }
     b.officers.forEach((o) => this.people.releaseOfficer(o));
-    b.flares.forEach((f) => {
-      f.removeFromParent();
-      f.material.dispose();
-    });
+    b.flares.forEach((f) => { f.removeFromParent(); f.material.dispose(); });
     this.spikeMesh.visible = false;
     this.blockade = null;
   }
 
-  /** True once when a vehicle drives over an armed spike strip. */
+  /** True once when a vehicle drives over an armed, oriented spike strip. */
   spikeCheck(x: number, z: number) {
     const s = this.blockade?.spikes;
-    if (!s || s.used || Math.abs(x - s.x) > s.w / 2 + 0.7 || Math.abs(z - s.z) > s.d / 2 + 0.7) return false;
+    if (!s || s.used || !this.blockade?.ready) return false;
+    const dx = x - s.x, dz = z - s.z;
+    const lx = dx * Math.cos(s.yaw) - dz * Math.sin(s.yaw);
+    const lz = dx * Math.sin(s.yaw) + dz * Math.cos(s.yaw);
+    if (Math.abs(lx) > s.w / 2 + 0.7 || Math.abs(lz) > s.d / 2 + 0.7) return false;
     s.used = true;
     this.spikeMesh.visible = false;
     return true;
@@ -735,22 +1110,22 @@ export class Police {
 
   // ------------------------------------------------------------------ helicopter
   private updateHeli(dt: number, time: number, t: Target) {
-    const want = this.stars >= 4 && this.pursuit !== "none";
+    const want = this.stars >= 4 && this.profile().heli && (this.pursuit === "chase" || this.pursuit === "searching" || this.pursuit === "cooldown");
     if (want && !this.heliOn) {
       this.heliOn = true;
       this.heliPos.set(t.x + 150, 55, t.z + 90);
-      this.events.radio("AIR-1", "Air-1 on station. I have the suspect vehicle in my light.");
+      this.say("AIR-1", "Air-1 on station. I have the suspect vehicle in my light.");
     }
-    if (!want && this.heliOn && this.heliPos.distanceTo(new THREE.Vector3(t.x, 40, t.z)) > 190) this.heliOn = false;
-    this.heli.visible = this.heliOn;
-    this.searchCone.visible = this.heliOn && want;
-    if (!this.heliOn) {
+    if (!want) {
+      this.heliOn = false;
+      this.heli.visible = this.searchCone.visible = false;
       this.searchLight.intensity = 0;
       return;
     }
-    const orbit = this.pursuit === "cooldown" ? 45 : 17;
-    const goal = new THREE.Vector3(t.x + Math.sin(time * 0.23) * orbit, this.city.ground(t.x, t.z).y + 33 + Math.sin(time * 0.7) * 1.5, t.z + Math.cos(time * 0.23) * orbit);
-    if (!want) goal.set(this.heliPos.x + 80, 80, this.heliPos.z + 80);
+    this.heli.visible = this.searchCone.visible = true;
+    const focus = this.pursuit === "chase" ? t : { x: this.lastSeen.x, z: this.lastSeen.z };
+    const orbit = this.pursuit === "chase" ? 17 : 45;
+    const goal = new THREE.Vector3(focus.x + Math.sin(time * 0.23) * orbit, this.city.ground(focus.x, focus.z).y + 33 + Math.sin(time * 0.7) * 1.5, focus.z + Math.cos(time * 0.23) * orbit);
     const prev = this.heliPos.clone();
     const step = goal.sub(this.heliPos).multiplyScalar(1 - Math.exp(-dt * 0.9));
     const maxStep = 52 * dt;
@@ -758,12 +1133,11 @@ export class Police {
     this.heliPos.add(step);
     this.heli.position.copy(this.heliPos);
     const spd = this.heliPos.distanceTo(prev) / Math.max(dt, 1e-4);
-    this.heli.rotation.set(Math.min(0.22, spd * 0.006), Math.atan2(t.x - this.heliPos.x, t.z - this.heliPos.z), 0, "YXZ");
+    this.heli.rotation.set(Math.min(0.22, spd * 0.006), Math.atan2(focus.x - this.heliPos.x, focus.z - this.heliPos.z), 0, "YXZ");
     this.rotor.rotation.y += dt * 31;
     this.tailRotor.rotation.x += dt * 44;
     this.beacon.visible = time % 0.9 < 0.15;
-    const aim = new THREE.Vector3(t.x + Math.sin(time * 1.7) * 1.4, this.city.ground(t.x, t.z).y, t.z + Math.cos(time * 1.3) * 1.4);
-    if (this.pursuit === "cooldown") aim.set(this.heliPos.x + Math.sin(time * 0.9) * 18, 0, this.heliPos.z + Math.cos(time * 0.9) * 18);
+    const aim = new THREE.Vector3(focus.x + Math.sin(time * 1.7) * 1.4, this.city.ground(focus.x, focus.z).y, focus.z + Math.cos(time * 1.3) * 1.4);
     const from = this.heliPos.clone().add(new THREE.Vector3(0, -1.4, 0));
     const dir = aim.clone().sub(from);
     const len = dir.length();
@@ -772,7 +1146,7 @@ export class Police {
     this.searchCone.scale.set(1, len, 1);
     this.searchLight.position.copy(from);
     this.searchLight.target.position.copy(aim);
-    this.searchLight.intensity = want ? 190 : 0;
+    this.searchLight.intensity = 190;
   }
 
   nearest(x: number, z: number) {
@@ -788,9 +1162,11 @@ export class Police {
   /** Officers leave their cars and walk up to the stopped suspect. */
   startArrest(t: Target) {
     this.pursuit = "none";
+    this.heat = this.stars = this.announcedStars = this.cooldown = this.bounty = 0;
     this.heliOn = false;
     this.heli.visible = this.searchCone.visible = false;
     this.searchLight.intensity = 0;
+    this.removeBlockade(true);
     const near = this.cops.filter((c) => c.active && !c.down).sort((a, b) => Math.hypot(a.x - t.x, a.z - t.z) - Math.hypot(b.x - t.x, b.z - t.z));
     for (const c of near.slice(0, 4)) {
       c.speed = c.vx = c.vz = 0;
@@ -815,10 +1191,10 @@ export class Police {
 
   sirenOnly(dt: number, time: number) {
     void dt;
-    for (const c of this.cops) if (c.active && !c.down) c.model.setSiren(time + c.id * 0.37);
+    for (const c of [...this.cops, ...this.blockers]) {
+      if (c.active && !c.down) c.model.setSiren((c.chasing || this.stars > 0) && this.pursuit !== "escape" ? time + c.id * 0.37 : null);
+    }
   }
 
-  removeAll() {
-    this.removeBlockade();
-  }
+  removeAll() { this.removeBlockade(true); }
 }

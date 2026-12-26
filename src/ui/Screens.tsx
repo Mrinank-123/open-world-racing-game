@@ -72,9 +72,15 @@ export function Results({ stats, isBest, net, onAgain, onMenu }: { stats: RunSta
         <h2 className={`bg-gradient-to-r bg-clip-text font-display text-5xl font-bold italic text-transparent sm:text-7xl ${grad}`}>{title}</h2>
         <p className="mt-1 text-white/70">{sub}</p>
         {job && job.won && (
-          <p className="mt-2 font-display text-sm font-bold text-emerald-300">
-            {job.first ? "First win reward" : "Replay reward"} +{money(job.cash)} • time {job.time.toFixed(1)}s{job.newBest && !job.first ? " • NEW RECORD" : ""}
-          </p>
+          <div className="mt-2 space-y-1">
+            <p className="font-display text-sm font-bold text-emerald-300">
+              {job.first ? "First win reward" : "Replay reward"} +{money(job.cash)} • time {job.time.toFixed(1)}s{job.newBest && !job.first ? " • NEW RECORD" : ""}
+            </p>
+            {!!job.reputation && <p className="font-display text-xs font-bold text-amber-300">+{job.reputation} career reputation{job.position ? ` • finished P${job.position}` : ""}</p>}
+            {!!job.rivalDefeated?.length && <p className="text-xs text-rose-200">Rivals beaten: {job.rivalDefeated.map((id) => id[0].toUpperCase() + id.slice(1)).join(", ")}</p>}
+            {job.unlockedCar && <p className="text-xs font-bold text-cyan-200">🔓 {job.unlockedCar[0].toUpperCase() + job.unlockedCar.slice(1)} is available in the garage</p>}
+            {!!job.milestones?.length && <p className="text-xs font-bold text-amber-200">🏆 {job.milestones.length} new career milestone{job.milestones.length === 1 ? "" : "s"}</p>}
+          </div>
         )}
         {stats.levelUp && <p className="mx-auto mt-3 w-fit rounded-full bg-gradient-to-r from-amber-300 to-rose-500 px-5 py-1.5 font-display text-lg font-bold italic text-slate-950">⭐ LEVEL UP — LEVEL {stats.levelUp}</p>}
         <div className="panel mt-5 rounded-3xl p-5">

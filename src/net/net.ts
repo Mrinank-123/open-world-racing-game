@@ -1,5 +1,5 @@
 import Peer, { type DataConnection } from "peerjs";
-import type { CarId, Difficulty, Mode, TimeOfDay, Weather } from "../game/types";
+import type { CarId, Difficulty, Mode, PursuitState, TimeOfDay, Weather } from "../game/types";
 
 /**
  * Shared multiplayer layer for crews (up to 7) and race lobbies (up to 5).
@@ -30,6 +30,7 @@ export interface NetState {
   t: number;
   x: number; y: number; z: number; yaw: number; vx: number; vz: number; st: number;
   nitro: boolean; score: number; stars: number; hp: number; ph: string; cp: number;
+  heat: number; pursuit: PursuitState; pursuitProgress: number;
   /** flat [x, z, yaw, ...] of police units chasing this player, so teammates can see them */
   cops: number[];
 }
@@ -64,11 +65,13 @@ function cleanState(s: unknown): NetState | null {
   if (!s || typeof s !== "object") return null;
   const o = s as Record<string, unknown>;
   if (typeof o.x !== "number" || typeof o.z !== "number" || !Number.isFinite(o.x) || !Number.isFinite(o.z)) return null;
-  const cops = Array.isArray(o.cops) ? o.cops.slice(0, 9).map((v) => num(v, -5000, 5000)) : [];
+  const cops = Array.isArray(o.cops) ? o.cops.slice(0, 18).map((v) => num(v, -5000, 5000)) : [];
+  const pursuit: PursuitState = o.pursuit === "chase" || o.pursuit === "searching" || o.pursuit === "cooldown" || o.pursuit === "escape" ? o.pursuit : "none";
   return {
     t: num(o.t, 0, 1e12), x: num(o.x, -5000, 5000), y: num(o.y, -100, 500), z: num(o.z, -5000, 5000), yaw: num(o.yaw, -1e4, 1e4),
     vx: num(o.vx, -200, 200), vz: num(o.vz, -200, 200), st: num(o.st, -1, 1), nitro: o.nitro === true,
     score: num(o.score, 0, 1e9), stars: num(o.stars, 0, 5), hp: num(o.hp, 0, 100, 100),
+    heat: num(o.heat, 0, 100), pursuit, pursuitProgress: num(o.pursuitProgress, 0, 1),
     ph: typeof o.ph === "string" ? o.ph.slice(0, 12) : "playing", cp: num(o.cp, 0, 99), cops: cops.length % 3 === 0 ? cops : [],
   };
 }

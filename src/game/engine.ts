@@ -20,8 +20,9 @@ import { RemoteCars } from "./crew";
 import { merge } from "./geo";
 import { Navigator } from "./nav";
 import { Director } from "./director";
-import { KIND_ICON, KIND_LABEL, MISSIONS } from "./missions";
+import { KIND_ICON, KIND_LABEL, MISSIONS, type Mission } from "./missions";
 import { DISTRICT_NAMES, districtAt, type District } from "./roads";
+import { careerMeta, rivalProfile, syncCareerProgress } from "./career";
 import type { Notice, Progress } from "./progress";
 import { DRIFT_ZONES, JUMP_TIERS, MEDAL_NAME, PART_SPOTS, TRAPS, TRAP_TIERS, ZONE_TIERS, challengeList, medalFor } from "./activities";
 import { CALLS, SLOT_COLORS, type Net, type NetState } from "../net/net";
@@ -54,7 +55,7 @@ const keyName = (e: KeyboardEvent) => {
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const freshRun = () => ({
   score: 0, cash: 0, time: 0, distance: 0, takedowns: 0, nearMisses: 0, maxSpeed: 0,
-  drift: 0, smashed: 0, escapes: 0, topStars: 0, banked: 0, committed: false,
+  drift: 0, smashed: 0, escapes: 0, topStars: 0, banked: 0, committed: false, bonusXp: 0, bonusReputation: 0, position: 1,
 });
 
 export class Game {
@@ -146,6 +147,7 @@ export class Game {
   private race: {
     track: Track; laps: number; goAt: number; tracker: Tracker; side: Trackside; go: number; wrongT: number; finished: boolean; gate: number; resetCd: number;
     map: { d: string; ox: number; oz: number; k: number; w: number; h: number };
+    careerEvent: Mission | null; careerDoneAt: number;
   } | null = null;
   private zoneMeshes: THREE.Object3D[] = [];
   private lastGear = 1;
@@ -286,12 +288,15 @@ export class Game {
       city: this.city, factory: this.factory, scene: this.scene, player: this.player, police: this.police, traffic: this.traffic,
       particles: this.particles, progress: this.progress,
       popup: (a, b, tone, big) => this.popup(a, b, tone, big),
+      reward: (title, sub) => this.reward(title, sub),
       say: (who, text) => this.say(who, text),
       award: (score, cash) => this.award(score, cash),
       chime: () => this.audio.pickup(),
       impact: (speed) => { this.audio.crash(speed / 40); this.camShake = Math.min(1.2, this.camShake + speed * 0.02); },
       finishMission: () => this.finish("mission"),
       takedowns: () => this.run.takedowns,
+      score: () => this.run.score,
+      driftScore: () => this.zone.score,
     });
     this.police.planned = (distance) => {
       const n = this.nav;
@@ -634,9 +639,17 @@ export class Game {
     this.orbit = 2.55;
   }
 
-  startRun(opts: { seed?: number; spawn?: { x: number; z: number; yaw: number }; mission?: string } = {}) {
+  startRun(opts: { seed?: number; spawn?: { x: number; z: number; yaw: number }; mission?: string; navigate?: string } = {}) {
+    const careerJob = MISSIONS.find((m) => m.id === opts.mission);
+    if (careerJob?.kind === "circuit") {
+      const meta = careerMeta(careerJob);
+      const track = getTracks().get(meta.track ?? "downtown");
+      if (track) this.startRace({ track: track.id, laps: meta.laps ?? 2, slot: 0, goAt: this.clockNow() + 3600, careerEvent: careerJob.id });
+      return;
+    }
     this.audio.start();
     this.resetWorld();
+    if (opts.navigate) this.director.navigate(opts.navigate);
     this.setCar();
     const slot = this.crew?.online ? this.crew.slot : 0;
     let sx = [-1.75, 1.75, -5.25, 5.25][slot % 4], sz = -38 - Math.floor(slot / 4) * 8, syaw = 0;
@@ -701,12 +714,8 @@ export class Game {
     this.photo = false;
     this.keys.clear();
     this.marker.visible = this.arrow.visible = false;
-    const r = this.run;
-    if (result === "finished" || result === "timeout") {
-      r.score += Math.round(this.police.bounty);
-      r.cash += Math.round(this.police.bounty);
-      r.banked += this.police.bounty;
-    }
+    // Police bounties are paid only by completeEscape() -> onEvaded(). Finishing or
+    // timing out a run with an active pursuit must not manufacture an escape reward.
     const stats = this.buildStats(result);
     this.commit(stats);
     this.onResult?.(stats);
@@ -718,7 +727,7 @@ export class Game {
       result, levelUp: null, score: Math.round(r.score), cash: Math.round(r.cash), rep: 0, time: r.time, distance: Math.round(r.distance),
       takedowns: r.takedowns, nearMisses: r.nearMisses, maxSpeed: Math.round(r.maxSpeed), bounty: Math.round(r.banked),
       drift: Math.round(r.drift), smashed: r.smashed, escapes: r.escapes, topStars: r.topStars,
-      mission: this.director.result,
+      bonusXp: Math.round(r.bonusXp), bonusReputation: Math.round(r.bonusReputation), position: r.position, mission: this.director.result,
     };
   }
 
@@ -727,6 +736,7 @@ export class Game {
     this.run.committed = true;
     this.endZone();
     const res = this.progress.commitRun(stats);
+    syncCareerProgress(this.progress);
     stats.rep = res.xp;
     stats.levelUp = res.levelUp;
     if (stats.result === "finished" && this.settings.mode === "checkpoint") {
@@ -790,17 +800,22 @@ export class Game {
   }
   private onEvaded(bounty: number) {
     this.run.escapes++;
-    this.run.banked += bounty;
-    this.award(bounty + 1000, bounty);
-    this.popup("ESCAPED", `$${bounty.toLocaleString()} bounty banked`, "green", true);
+    const claim = this.progress.claimPoliceEscape(bounty);
+    this.run.bonusXp += claim.xp;
+    this.run.bonusReputation += claim.reputation;
+    this.run.banked += claim.cash;
+    this.award(claim.cash * 1.5 + (claim.first ? 1000 : 0), claim.cash);
+    this.popup("ESCAPED", claim.first ? `$${claim.cash.toLocaleString()} bounty banked` : "Escape recorded • today's bounty already claimed", "green", true);
     this.audio.evaded();
     this.bumpCombo(2, "heat bonus");
     this.progress.stat("escapes", 1);
     if (this.pursuitPeak >= 4) {
       this.progress.stat("escapesHot", 1);
-      const extra = 600 * this.pursuitPeak;
-      this.award(extra, extra);
-      this.reward("HOT ESCAPE", `Heat ${this.pursuitPeak} shaken off  •  +$${extra.toLocaleString()}`);
+      if (claim.first) {
+        const extra = 600 * this.pursuitPeak;
+        this.award(extra, extra);
+        this.reward("HOT ESCAPE", `Heat ${this.pursuitPeak} shaken off  •  +$${extra.toLocaleString()}`);
+      }
     }
     this.pursuitPeak = 0;
   }
@@ -891,11 +906,12 @@ export class Game {
     if (this.police.stars > 0) {
       const live = this.police.cops.filter((c) => c.active && !c.down && c.chasing);
       live.sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
-      for (const c of live.slice(0, 3)) cops.push(Math.round(c.x * 10) / 10, Math.round(c.z * 10) / 10, Math.round(c.yaw * 100) / 100);
+      for (const c of live.slice(0, 5)) cops.push(Math.round(c.x * 10) / 10, Math.round(c.z * 10) / 10, Math.round(c.yaw * 100) / 100);
     }
     const s: Omit<NetState, "t"> = {
       x: p.x, y: p.y, z: p.z, yaw: p.yaw, vx: p.vx, vz: p.vz, st: p.steer, nitro: p.nitroOn,
       score: Math.round(this.run.score), stars: this.police.stars, hp: Math.round(p.health),
+      heat: this.police.heat, pursuit: this.police.pursuit, pursuitProgress: this.police.pursuitProgress,
       ph: this.phase === "menu" ? "lobby" : this.phase, cp: this.cpIndex, cops,
     };
     net.sendState(s);
@@ -1025,7 +1041,7 @@ export class Game {
       p.tires = 0;
       p.repaint(PAINTS[Math.floor(Math.random() * PAINTS.length)]);
       this.police.addHeat(-16);
-      if (this.police.pursuit === "cooldown") this.police.cooldown = Math.min(1, this.police.cooldown + 0.55);
+      if (this.police.pursuit === "cooldown" || this.police.pursuit === "searching") this.police.assistEscape(0.55);
       this.popup("REPAIRED & RESPRAYED", "fresh paint, cooler heat", "green", true);
       this.particles.burst("water", p.x, 3, p.z, 40, 5);
       this.audio.pickup();
@@ -1094,9 +1110,10 @@ export class Game {
 
   // ------------------------------------------------------------------ track racing
   /** Puts this car on the grid of a circuit. `goAt` is the shared start moment on this device's clock. */
-  startRace(o: { track: string; laps: number; slot: number; goAt: number }) {
+  startRace(o: { track: string; laps: number; slot: number; goAt: number; careerEvent?: string }) {
     const track = getTracks().get(o.track);
     if (!track) return;
+    const careerEvent = o.careerEvent ? MISSIONS.find((m) => m.id === o.careerEvent) ?? null : null;
     this.audio.start();
     this.resetWorld();
     this.setCar();
@@ -1125,7 +1142,8 @@ export class Game {
     const ox = Math.min(...xs), oz = Math.min(...zs), w = Math.max(...xs) - ox, h = Math.max(...zs) - oz;
     const k = 100 / Math.max(w, h);
     const d = pts.map((q, i) => `${i ? "L" : "M"}${((q[0] - ox) * k).toFixed(1)} ${((q[1] - oz) * k).toFixed(1)}`).join("") + "Z";
-    this.race = { track, laps: o.laps, goAt: o.goAt, tracker: new Tracker(track, g.s, o.laps), side, go: 0, wrongT: 0, finished: false, gate: 1, resetCd: 0, map: { d, ox, oz, k, w: w * k, h: h * k } };
+    this.race = { track, laps: o.laps, goAt: o.goAt, tracker: new Tracker(track, g.s, o.laps), side, go: 0, wrongT: 0, finished: false, gate: 1, resetCd: 0, map: { d, ox, oz, k, w: w * k, h: h * k }, careerEvent, careerDoneAt: 0 };
+    if (careerEvent) this.director.beginCircuit(careerEvent, track, g, o.laps, this.settings.difficulty);
     this.sky.phase = this.sky.probed = track.def.phase;
     this.sky.weather = "clear";
     this.sky.rain = this.sky.mist = 0;
@@ -1161,6 +1179,51 @@ export class Game {
     // our own copy of the lap tracker drives the gates, wrong-way warning and reset point;
     // lap counts and results always come from the host
     race.tracker.update(p.x, p.z, this.clockNow() - race.goAt);
+    if (race.careerEvent) {
+      const next = (race.tracker.checkpoint + 1) % race.track.checkpoints.length;
+      if (next !== race.gate) {
+        race.gate = next;
+        race.side.setTarget(next);
+        this.audio.ui();
+      }
+      if (p.health <= 0) {
+        race.resetCd = 0;
+        this.raceReset();
+        this.popup("CAR REPAIRED", "back on the track", "white");
+      }
+      const here = race.track.at(race.tracker.cur);
+      const against = p.speed > 4 && Math.cos(here.yaw - Math.atan2(p.vx, p.vz)) < -0.3;
+      race.wrongT = against ? race.wrongT + dt : 0;
+      const total = race.laps * race.track.len;
+      const playerRemaining = Math.max(0, total - race.tracker.best);
+      const playerProgress = Math.max(0, Math.min(1, 1 - playerRemaining / total));
+      for (const rival of this.director.rivals) {
+        const gap = playerProgress - Math.max(0, Math.min(1, 1 - rival.remaining / total));
+        const pace = gap > 0.08 ? 0.88 : gap < -0.08 ? 1.08 : 1;
+        const wasDone = rival.done;
+        rival.update(dt, pace);
+        if (!wasDone && rival.done) rival.finishAt = Math.max(1, this.clockNow() - race.goAt);
+      }
+      const position = 1 + this.director.rivals.filter((r) => r.done || r.remaining < playerRemaining).length;
+      if (race.tracker.finish) {
+        race.finished = true;
+        if (race.tracker.bestLap) this.progress.record(`lap:${race.track.id}`, race.tracker.bestLap, false);
+        this.audio.evaded();
+        this.run.position = position;
+        this.director.finishCircuit(position, race.tracker.finish / 1000);
+        return;
+      }
+      if (this.director.rivals.length && this.director.rivals.every((r) => r.done)) {
+        if (!race.careerDoneAt) race.careerDoneAt = this.clockNow();
+        else if (this.clockNow() - race.careerDoneAt > 15000) {
+          race.finished = true;
+          this.run.position = position;
+          this.director.finishCircuit(position, Math.max(0, (this.clockNow() - race.goAt) / 1000));
+          return;
+        }
+      }
+      return;
+    }
     const here = race.track.at(race.tracker.cur);
     const against = p.speed > 4 && Math.cos(here.yaw - Math.atan2(p.vx, p.vz)) < -0.3;
     race.wrongT = against ? race.wrongT + dt : 0;
@@ -1199,6 +1262,7 @@ export class Game {
     race.finished = true;
     const pos = me.status === "finished" ? me.pos : 0;
     const field = this.session?.info?.grid.length ?? 1;
+    this.run.position = pos || field;
     const prize = pos ? [3000, 2000, 1400, 1000, 800][pos - 1] ?? 600 : 200;
     this.run.cash += prize;
     this.run.score += prize * 2;
@@ -1211,9 +1275,36 @@ export class Game {
 
   private raceHud(): RaceHud | null {
     const race = this.race, ses = this.session, net = this.crew;
-    if (!race || !ses?.info || !net) return null;
-    const p = this.player, st = ses.standings, me = ses.mine(), leader = st[0];
+    if (!race) return null;
+    const p = this.player;
     const dot = (x: number, z: number): [number, number] => [(x - race.map.ox) * race.map.k, (z - race.map.oz) * race.map.k];
+    const gate = race.track.at(race.track.checkpoints[race.gate]);
+    if (race.careerEvent) {
+      const total = race.laps * race.track.len;
+      const playerRemaining = Math.max(0, total - race.tracker.best);
+      const playerProgress = Math.max(0, Math.min(1, 1 - playerRemaining / total));
+      type Row = { id: string; name: string; color: string; me: boolean; lap: number; prog: number; status: string; fin: number; best: number; last: number; x: number; z: number };
+      const rows: Row[] = [{
+        id: "career-player", name: this.progress.data.name, color: "#f0a400", me: true, lap: Math.min(race.laps, race.tracker.lap + 1), prog: playerProgress,
+        status: race.tracker.finish ? "finished" : "racing", fin: race.tracker.finish, best: race.tracker.bestLap, last: race.tracker.lastLap, x: p.x, z: p.z,
+      }, ...this.director.rivals.map((r): Row => ({
+        id: r.id, name: r.name, color: `#${(rivalProfile(r.id)?.color ?? 0xff4f81).toString(16).padStart(6, "0")}`, me: false,
+        lap: Math.min(race.laps, r.lap), prog: Math.max(0, Math.min(1, 1 - r.remaining / total)), status: r.done ? "finished" : "racing", fin: r.finishAt, best: 0, last: 0, x: r.x, z: r.z,
+      }))];
+      rows.sort((a, b) => a.status === "finished" && b.status === "finished" ? a.fin - b.fin : a.status === "finished" ? -1 : b.status === "finished" ? 1 : b.prog - a.prog);
+      const me = rows.find((r) => r.me)!, leader = rows[0];
+      return {
+        track: race.track.def.name, pos: rows.indexOf(me) + 1, of: rows.length, lap: me.lap, laps: race.laps,
+        time: me.fin || (this.phase === "countdown" ? 0 : Math.max(0, this.clockNow() - race.goAt)), best: me.best, last: me.last,
+        wrongWay: race.wrongT > 0.8, offTrack: race.tracker.off, finished: race.finished, ends: 0,
+        board: rows.map((r) => ({ id: r.id, name: r.name, color: r.color, me: r.me, lap: r.lap, status: r.status,
+          gap: r.status === "finished" ? raceTime(r.fin) : r === leader ? "LEADER" : `+${Math.max(0, Math.round((leader.prog - r.prog) * total))} m` })),
+        map: race.map.d, mapW: race.map.w, mapH: race.map.h,
+        dots: rows.map((r) => { const [x, y] = dot(r.x, r.z); return { x, y, color: r.color, me: r.me }; }), gate: dot(gate.x, gate.z),
+      };
+    }
+    if (!ses?.info || !net) return null;
+    const st = ses.standings, me = ses.mine(), leader = st[0];
     const dots: RaceHud["dots"] = [];
     for (const r of st) {
       if (r.status === "left" || r.status === "dnf") continue;
@@ -1223,7 +1314,6 @@ export class Game {
       const [x, y] = dot(v.x, v.z);
       dots.push({ x, y, color: SLOT_COLORS[r.slot % SLOT_COLORS.length], me: mine });
     }
-    const gate = race.track.at(race.track.checkpoints[race.gate]);
     return {
       track: race.track.def.name, pos: me?.pos ?? 1, of: st.length,
       lap: Math.min(race.laps, Math.max(me?.lap ?? 0, race.tracker.lap) + 1), laps: race.laps,
@@ -1272,8 +1362,11 @@ export class Game {
       }
     } else if (this.driftRun > 0 && (this.driftGap += dt) > 0.7) this.driftRun = this.driftReported = 0;
 
-    // drift zones
-    const z = this.director.mission ? undefined : DRIFT_ZONES.find((q) => Math.hypot(p.x - q.x, p.z - q.z) < q.r);
+    // Drift zones are reusable activities; a career drift event enables only its named zone.
+    const careerZone = this.director.mission?.kind === "drift" ? DRIFT_ZONES.find((q) => q.id === careerMeta(this.director.mission!).zone) : undefined;
+    const z = careerZone && Math.hypot(p.x - careerZone.x, p.z - careerZone.z) < careerZone.r
+      ? careerZone
+      : this.director.mission ? undefined : DRIFT_ZONES.find((q) => Math.hypot(p.x - q.x, p.z - q.z) < q.r);
     if (z) {
       if (this.zone.id !== z.id) {
         this.endZone();
@@ -1988,6 +2081,7 @@ export class Game {
       heat: this.police.heat,
       stars: this.police.stars,
       pursuit: this.police.pursuit,
+      pursuitProgress: this.police.pursuitProgress,
       cooldown: this.police.cooldown,
       bounty: Math.round(this.police.bounty),
       cash: Math.round(this.run.cash),
