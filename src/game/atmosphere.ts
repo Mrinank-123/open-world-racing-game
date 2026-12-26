@@ -12,22 +12,22 @@ interface Preset {
 
 const PRESETS: Record<Exclude<TimeOfDay, "cycle">, Preset> = {
   day: {
-    zenith: 0x2f6fcf, horizon: 0xbfd9f2, ground: 0x6f7378, sun: 0xfff0d8, sunInt: 3.0,
-    elev: 47, azim: 38, hemiSky: 0xcfe2ff, hemiGround: 0x7d6b57, hemiInt: 1.15,
-    cloudLight: 0xffffff, cloudDark: 0x9fb2cc, coverage: 0.47, fog: 0xb9d0e8, fogNear: 140,
-    fogFar: 1150, exposure: 0.95, night: 0, bloom: 0.14, env: 0.95,
+    zenith: 0x3f7fc4, horizon: 0xc4d9ed, ground: 0x6f7378, sun: 0xfff0d8, sunInt: 2.6,
+    elev: 47, azim: 38, hemiSky: 0xcfe2ff, hemiGround: 0x7d6b57, hemiInt: 0.9,
+    cloudLight: 0xffffff, cloudDark: 0x9fb2cc, coverage: 0.42, fog: 0xb9d0e8, fogNear: 140,
+    fogFar: 1150, exposure: 0.9, night: 0, bloom: 0.08, env: 0.85,
   },
   golden: {
-    zenith: 0x3a62a6, horizon: 0xffb270, ground: 0x4a3a34, sun: 0xffb061, sunInt: 3.7,
-    elev: 17, azim: -52, hemiSky: 0xd2cbe6, hemiGround: 0x6a5444, hemiInt: 1.2,
-    cloudLight: 0xffd0a0, cloudDark: 0x8a6a86, coverage: 0.52, fog: 0xd7a98c, fogNear: 110,
-    fogFar: 1000, exposure: 1.1, night: 0.3, bloom: 0.26, env: 1.05,
+    zenith: 0x4769a8, horizon: 0xf2b47e, ground: 0x4a3a34, sun: 0xffc58a, sunInt: 2.8,
+    elev: 17, azim: -52, hemiSky: 0xd2cbe6, hemiGround: 0x6a5444, hemiInt: 0.85,
+    cloudLight: 0xffd8b0, cloudDark: 0x8996ad, coverage: 0.42, fog: 0xc7b6a8, fogNear: 110,
+    fogFar: 1000, exposure: 0.92, night: 0.3, bloom: 0.12, env: 0.9,
   },
   night: {
-    zenith: 0x02040f, horizon: 0x1c2a4e, ground: 0x06070c, sun: 0xa9bdff, sunInt: 0.75,
-    elev: 36, azim: -125, hemiSky: 0x41548f, hemiGround: 0x231a16, hemiInt: 0.95,
-    cloudLight: 0x2c375a, cloudDark: 0x0b0f20, coverage: 0.42, fog: 0x131c38, fogNear: 70,
-    fogFar: 780, exposure: 1.2, night: 1, bloom: 0.68, env: 0.9,
+    zenith: 0x030713, horizon: 0x182747, ground: 0x06070c, sun: 0x9fb8e8, sunInt: 0.42,
+    elev: 36, azim: -125, hemiSky: 0x354b7c, hemiGround: 0x1d1a18, hemiInt: 0.65,
+    cloudLight: 0x26334e, cloudDark: 0x090e1b, coverage: 0.38, fog: 0x111b31, fogNear: 85,
+    fogFar: 850, exposure: 1.05, night: 1, bloom: 0.36, env: 0.75,
   },
 };
 
@@ -58,8 +58,8 @@ void main(){
   vec3 col = mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.48));
   col = mix(col, uGround, smoothstep(0.0, -0.2, h));
   float sd = max(dot(d, uSunDir), 0.0);
-  col += uSunColor * (pow(sd, 7.0) * 0.16 + pow(sd, 90.0) * 0.4) * (1.0 - uMoon);
-  col += uSunColor * smoothstep(0.99935, 0.99965, sd) * 14.0 * uSunDisk;
+  col += uSunColor * (pow(sd, 7.0) * 0.10 + pow(sd, 90.0) * 0.25) * (1.0 - uMoon);
+  col += uSunColor * smoothstep(0.99935, 0.99965, sd) * 8.0 * uSunDisk;
   // moon with soft craters
   float md = smoothstep(0.99925, 0.99945, sd) * uMoon;
   col += vec3(0.86, 0.9, 1.0) * md * (1.4 + noise(d.xz * 260.0) * 0.9);
@@ -72,7 +72,7 @@ void main(){
     float shade = fbm(uv * 2.1 + uSunDir.xz * 0.4);
     vec3 cc = mix(uCloudDark, uCloudLight, smoothstep(0.34, 0.72, shade));
     cc += uSunColor * pow(sd, 9.0) * 0.55 * (1.0 - uMoon);
-    col = mix(col, cc, cl * 0.93);
+    col = mix(col, cc, cl * 0.82);
   }
   if (uStars > 0.0 && h > 0.03) {
     vec3 p = d * 230.0; vec3 c = floor(p);
@@ -125,6 +125,11 @@ export class Atmosphere {
   private flash = 0;
   private nextFlash = 6;
   private hemiBase = 1;
+  private baseSunColor = new THREE.Color();
+  private baseHemiColor = new THREE.Color();
+  private airColor = new THREE.Color();
+  private fogTarget = new THREE.Color();
+  private lightTarget = new THREE.Color();
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
 
@@ -153,8 +158,8 @@ export class Atmosphere {
     this.sun.shadow.camera.right = this.sun.shadow.camera.top = 70;
     this.sun.shadow.camera.near = 20;
     this.sun.shadow.camera.far = 420;
-    this.sun.shadow.bias = -0.0004;
-    this.sun.shadow.normalBias = 0.6;
+    this.sun.shadow.bias = -0.00025;
+    this.sun.shadow.normalBias = 0.25;
     scene.add(this.sun, this.sun.target, this.hemi);
     scene.fog = new THREE.Fog(0xffffff, 100, 1000);
 
@@ -162,11 +167,11 @@ export class Atmosphere {
     this.pmrem = new THREE.PMREMGenerator(renderer);
     const envSky = new THREE.Mesh(new THREE.SphereGeometry(60, 32, 20), this.skyMat);
     this.envScene.add(envSky);
-    const colors = [0xffb35c, 0x3fd9ff, 0xff4f9a, 0xfff1c4, 0x7cff9a, 0xffb35c, 0x8f7bff, 0xfff1c4];
+    const colors = [0xffe0b0, 0xb8d5ff, 0xffd7a0, 0xe8f0ff, 0xc8d8e8, 0xffe0b0, 0xb8c8e8, 0xe8f0ff];
     colors.forEach((c, i) => {
       const p = new THREE.Mesh(
         new THREE.PlaneGeometry(7, 3 + (i % 3) * 2),
-        new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(2.2), side: THREE.DoubleSide }),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(1.1), side: THREE.DoubleSide }),
       );
       const a = (i / colors.length) * Math.PI * 2;
       p.position.set(Math.sin(a) * 30, 3 + (i % 2) * 3, Math.cos(a) * 30);
@@ -248,6 +253,8 @@ export class Atmosphere {
     this.sun.intensity = num("sunInt") * (1 - 0.66 * rain) * (1 - 0.45 * mist);
     this.hemi.color.copy(mix("hemiSky"));
     this.hemi.groundColor.copy(mix("hemiGround"));
+    this.baseSunColor.copy(this.sun.color);
+    this.baseHemiColor.copy(this.hemi.color);
     this.hemiBase = num("hemiInt") * (1 + 0.1 * rain);
     this.hemi.intensity = this.hemiBase;
     this.fogBase.color.copy(mix("fog", dull));
@@ -275,10 +282,17 @@ export class Atmosphere {
   tintFog(color: number, amount: number, range: number, dt: number) {
     const fog = this.scene.fog as THREE.Fog;
     const k = Math.min(1, dt * 0.8);
-    const target = new THREE.Color(color).multiplyScalar(1 - this.night * 0.82);
-    fog.color.lerp(target.lerp(this.fogBase.color, 1 - amount), k);
+    this.airColor.set(color).multiplyScalar(1 - this.night * 0.82);
+    this.fogTarget.copy(this.airColor).lerp(this.fogBase.color, 1 - amount);
+    fog.color.lerp(this.fogTarget, k);
     fog.near += (this.fogBase.near * range - fog.near) * k;
     fog.far += (this.fogBase.far * range - fog.far) * k;
+    // A restrained colour grade in the actual lights ties districts together;
+    // fog alone would leave the buildings looking as though they were pasted on.
+    this.lightTarget.copy(this.baseSunColor).lerp(this.airColor, amount * 0.12);
+    this.sun.color.lerp(this.lightTarget, k);
+    this.lightTarget.copy(this.baseHemiColor).lerp(this.airColor, amount * 0.16);
+    this.hemi.color.lerp(this.lightTarget, k);
   }
 
   update(dt: number, t: number, focus: THREE.Vector3, camera: THREE.Camera) {
@@ -306,7 +320,26 @@ export class Atmosphere {
   }
 
   dispose() {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const collect = (root: THREE.Object3D) => root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.geometry) geometries.add(mesh.geometry);
+      const material = mesh.material;
+      if (material) (Array.isArray(material) ? material : [material]).forEach((m) => materials.add(m));
+    });
+    collect(this.sky);
+    collect(this.rain);
+    collect(this.envScene);
+    this.sky.removeFromParent();
+    this.rain.removeFromParent();
+    this.envScene.clear();
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => m.dispose());
+    this.scene.environment = null;
+    this.sun.shadow.dispose();
     this.envRT?.dispose();
+    this.envRT = null;
     this.pmrem.dispose();
   }
 }

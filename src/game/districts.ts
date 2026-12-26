@@ -77,7 +77,11 @@ function rails(city: City, e: Edge) {
       b.add("metal", box(0.12, 0.3, len + 0.1, 0, 0, len / 2, 0, slope), x, p.y + 0.72, z, p.yaw, bridge ? 0xd8dde4 : 0xb9bec6);
       if (Math.round(s / 2.2) % 2 === 0) b.add("metal", box(0.14, 0.85, 0.14), x, p.y + 0.42, z, p.yaw, 0x8c929b);
     }
-    if (bridge && Math.round(s / 2.2) % 3 === 0) b.add("solid", box(e.half * 2 + 1.4, 0.7, 6.8), p.x, p.y - 0.4, p.z, p.yaw, 0x9a9da3);
+    if (bridge && Math.round(s / 2.2) % 3 === 0) {
+      // Follow the arch instead of leaving flat deck slabs through the road surface.
+      const deckSlope = -Math.atan2(q.y - p.y, len);
+      b.add("solid", box(e.half * 2 + 1.4, 0.7, 6.8, 0, 0, 0, 0, deckSlope), p.x, p.y - 0.4, p.z, p.yaw, 0x9a9da3);
+    }
     if (bridge && p.y > 1.5 && Math.round(s / 2.2) % 16 === 0) {
       b.add("solid", box(2.4, p.y + 4, 2.4), p.x, p.y / 2 - 2.6, p.z, p.yaw, 0x8b8e94);
       for (const side of [-1, 1]) {
@@ -154,13 +158,28 @@ function terrain(city: City) {
 // ------------------------------------------------------------------ industrial
 function warehouse(city: City, r: R, x: number, z: number, w: number, d: number) {
   const b = city.batch, h = 7 + r() * 5;
-  const col = pick(r, [0x8c949e, 0x9b6b52, 0x6f8590, 0xa89a7c, 0x7c7f86]);
-  b.add("metal", box(w, h, d), x, h / 2, z, 0, col);
+  const col = pick(r, [0xb0b8c0, 0xb58a70, 0x91a8b2, 0xc0b296, 0x9a9da4]);
+  b.add("warehouse", box(w, h, d), x, h / 2, z, 0, col);
   b.add("shingle", gableRoof(w + 0.6, d + 0.6, 2.2), x, h, z, 0, 0x5c626c);
-  for (let k = -w / 2 + 4; k < w / 2 - 3; k += 7) {
-    b.add("solid", box(4, 4.2, 0.15), x + k, 2.1, z + d / 2 + 0.05, 0, 0x2b2f36);
-    b.add("neon", box(1.4, 0.18, 0.1), x + k, 4.6, z + d / 2 + 0.1, 0, 0xffd28a);
+  // Corrugated walls, loading doors, vents and roof ribs share the existing batches.
+  for (const side of [-1, 1]) {
+    const faceZ = z + side * (d / 2 + 0.06);
+    for (let k = -w / 2 + 4; k < w / 2 - 3; k += 7) {
+      b.add("solid", box(4, 4.2, 0.15), x + k, 2.1, faceZ, 0, 0x2b2f36);
+      b.add("neon", box(1.4, 0.18, 0.1), x + k, 4.6, faceZ + side * 0.05, 0, 0xffd28a);
+    }
+    const faceX = x + side * (w / 2 + 0.06);
+    for (let k = -d / 2 + 4; k < d / 2 - 3; k += 8) {
+      b.add("solid", box(0.15, 3.6, 3.4), faceX, 1.8, z + k, 0, 0x343a40);
+      b.add("metal", box(0.18, 0.18, 3.7), faceX + side * 0.04, 4.05, z + k, 0, 0x9aa2a8);
+    }
   }
+  const roofAngle = Math.atan2(2.2, d / 2), roofRib = Math.hypot(d / 2, 2.2);
+  for (let k = -w / 2 + 3; k < w / 2 - 2; k += 5) for (const side of [-1, 1]) {
+    b.add("metal", box(0.12, 0.08, roofRib, 0, 0, 0, 0, side * roofAngle), x + k, h + 1.12, z + side * d / 4, 0, 0x737b83);
+  }
+  const vent = Math.abs(Math.sin(x * 3.7 + z * 8.1)) % 1;
+  b.add("metal", box(1.8, 0.8, 1.4), x + (vent - 0.5) * w * 0.45, h + 2.45, z, 0, 0x8e969c);
   solid(city, x, z, w, d, h + 2, "#8d7a68");
 }
 
@@ -230,7 +249,8 @@ function commercial(city: City) {
       const bw = w - 24, bd = 32, bz = z0 + 16 + bd / 2;
       if (free(city, cx, bz, bw, bd, 5)) {
         const h = 9 + r() * 4;
-        b.add("solid", box(bw, h, bd), cx, h / 2, bz, 0, 0xe4e0d8);
+        b.add("modern", facadeGeo(bw, h, bd, 13.2, 13.2), cx, 0, bz, 0, 0xe4e0d8);
+        b.add("roof", planeGeo(bw, bd, 8), cx, h + 0.01, bz, 0, 0x777b80);
         b.add("solid", box(bw + 0.6, 1.2, bd + 0.6), cx, h, bz, 0, pick(r, PAINT));
         city.shopRing(cx, bz, bw, bd, r, [0, 1]);
         sign(city, name, bg, "#ffffff", cx, h - 2.2, bz + bd / 2 + 0.5, 0, Math.min(34, bw * 0.6));

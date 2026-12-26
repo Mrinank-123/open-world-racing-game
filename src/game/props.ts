@@ -243,7 +243,8 @@ export class Breakables {
   }
 
   setNight(n: number) {
-    this.glowMat.color.set(0xffd9a0).multiplyScalar(0.25 + n * 2.4);
+    if (this.glow) this.glow.visible = n > 0.05;
+    this.glowMat.color.set(0xffd9a0).multiplyScalar(0.2 + n * 1.8);
     if (this.poolMat) {
       this.poolMat.opacity = n * 0.34;
       if (this.pools) this.pools.visible = n > 0.05;

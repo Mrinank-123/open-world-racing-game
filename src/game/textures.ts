@@ -88,8 +88,10 @@ export function facadeTextures(img: HTMLImageElement, cols: Span[], rows: Span[]
 // ---------------------------------------------------------------- roads
 function tileAsphalt(ctx: Ctx, asphalt: HTMLImageElement, w: number, h: number, tile: number) {
   for (let y = 0; y < h; y += tile) for (let x = 0; x < w; x += tile) ctx.drawImage(asphalt, x, y, tile, tile);
-  ctx.fillStyle = "rgba(10,11,15,0.3)";
+  // Keep the aggregate readable instead of crushing the road into a flat black plane.
+  ctx.fillStyle = "rgba(10,11,15,0.32)";
   ctx.fillRect(0, 0, w, h);
+  speckle(ctx, w, h, Math.round((w * h) / 600), rng(71), ["rgba(190,190,184,0.04)", "rgba(5,7,10,0.07)"], 1.5);
 }
 
 /** 14 m wide x 50 m long road segment with lane paint and crosswalks. */
@@ -112,7 +114,7 @@ export function roadSegmentTex(asphalt: HTMLImageElement) {
     ctx.fillStyle = col;
     ctx.fillRect(x * ppm, y * ppm, w * ppm, h * ppm);
   };
-  const white = "rgba(228,229,222,0.86)", yellow = "rgba(232,178,40,0.92)";
+  const white = "rgba(218,220,213,0.76)", yellow = "rgba(218,165,35,0.82)";
   rect(0.3, 0, 0.14, 50, white);
   rect(13.56, 0, 0.14, 50, white);
   rect(6.76, 4.4, 0.13, 41.2, yellow);
@@ -128,7 +130,20 @@ export function roadSegmentTex(asphalt: HTMLImageElement) {
   rect(0.45, 45.3, 6.3, 0.42, white);
   rect(7.25, 4.28, 6.3, 0.42, white);
   const r = rng(7);
-  speckle(ctx, W, H, 11000, r, ["rgba(45,46,52,0.45)", "rgba(20,20,24,0.4)"], 2.5);
+  speckle(ctx, W, H, 5000, r, ["rgba(45,46,52,0.28)", "rgba(20,20,24,0.25)"], 2);
+  // Small repairs, drains and worn paint keep the grid from looking newly printed.
+  ctx.fillStyle = "rgba(20,22,25,0.20)";
+  ctx.fillRect(0.4 * ppm, 31.2 * ppm, 5.8 * ppm, 0.7 * ppm);
+  ctx.fillRect(8.1 * ppm, 17.4 * ppm, 4.9 * ppm, 0.45 * ppm);
+  for (const x of [0.62, 13.1]) for (const y of [12.5, 35.5]) {
+    ctx.fillStyle = "rgba(12,14,16,0.72)";
+    ctx.fillRect(x * ppm, y * ppm, 0.42 * ppm, 1.1 * ppm);
+    ctx.strokeStyle = "rgba(130,135,136,0.35)";
+    ctx.lineWidth = 1;
+    for (let k = 1; k < 5; k++) {
+      ctx.beginPath(); ctx.moveTo(x * ppm, (y + k * 0.2) * ppm); ctx.lineTo((x + 0.42) * ppm, (y + k * 0.2) * ppm); ctx.stroke();
+    }
+  }
   ctx.strokeStyle = "rgba(8,8,10,0.5)";
   ctx.lineWidth = 1.3;
   for (let i = 0; i < 16; i++) {
@@ -150,14 +165,15 @@ export function laneTex(asphalt: HTMLImageElement) {
   const W = 256, ppm = W / 14, H = Math.round(16 * ppm);
   const [c, ctx] = canvas2d(W, H);
   tileAsphalt(ctx, asphalt, W, H, 5 * ppm);
-  ctx.fillStyle = "rgba(228,229,222,0.85)";
+  ctx.fillStyle = "rgba(218,220,213,0.76)";
   ctx.fillRect(0.45 * ppm, 0, 0.16 * ppm, H);
   ctx.fillRect(13.39 * ppm, 0, 0.16 * ppm, H);
-  ctx.fillStyle = "rgba(232,178,40,0.92)";
+  ctx.fillStyle = "rgba(218,165,35,0.82)";
   ctx.fillRect(6.76 * ppm, 0, 0.14 * ppm, H);
   ctx.fillRect(7.1 * ppm, 0, 0.14 * ppm, H);
-  ctx.fillStyle = "rgba(228,229,222,0.6)";
+  ctx.fillStyle = "rgba(218,220,213,0.62)";
   for (const x of [3.43, 10.43]) ctx.fillRect(x * ppm, 2 * ppm, 0.13 * ppm, 4 * ppm);
+  speckle(ctx, W, H, 1800, rng(73), ["rgba(10,12,14,0.16)", "rgba(220,220,210,0.10)"], 2);
   return canvasTex(c);
 }
 
@@ -535,6 +551,26 @@ export function radialTex(stops: [number, string][], size = 128) {
 export const glowTex = () =>
   radialTex([[0, "rgba(255,255,255,1)"], [0.3, "rgba(255,255,255,0.5)"], [1, "rgba(255,255,255,0)"]]);
 
+/** Fine tread and sidewall variation for the shared wheel material. */
+export function tireTex() {
+  const [c, ctx] = canvas2d(256, 256);
+  ctx.fillStyle = "#808080";
+  ctx.fillRect(0, 0, 256, 256);
+  const r = rng(61);
+  for (let y = 0; y < 256; y += 16) {
+    ctx.fillStyle = "rgba(20,20,20,0.55)";
+    ctx.fillRect(0, y, 256, 4);
+    ctx.fillStyle = "rgba(220,220,220,0.18)";
+    ctx.fillRect(0, y + 5, 256, 2);
+    for (let x = (y / 16) % 2 ? 0 : 16; x < 256; x += 32) {
+      ctx.fillStyle = "rgba(25,25,25,0.42)";
+      ctx.fillRect(x, y + 7, 3, 7);
+    }
+  }
+  speckle(ctx, 256, 256, 1800, r, ["rgba(30,30,30,0.16)", "rgba(210,210,210,0.10)"], 1.5);
+  return canvasTex(c, false);
+}
+
 export function smokeTex() {
   const [c, ctx] = canvas2d(128, 128);
   const r = rng(41);
@@ -615,6 +651,26 @@ export function houseTextures() {
   win(590, 80, 100, 100);
   win(830, 80, 100, 100);
   return { map: canvasTex(c), emissive: canvasTex(e) };
+}
+
+/** Corrugated metal used by the existing warehouses, with real seams and ribs. */
+export function corrugatedTex() {
+  const [c, ctx] = canvas2d(256, 256);
+  const r = rng(53);
+  ctx.fillStyle = "#b8b8b8";
+  ctx.fillRect(0, 0, 256, 256);
+  for (let x = 0; x < 256; x += 16) {
+    const g = ctx.createLinearGradient(x, 0, x + 16, 0);
+    g.addColorStop(0, "#777777"); g.addColorStop(0.28, "#d8d8d8");
+    g.addColorStop(0.62, "#bcbcbc"); g.addColorStop(1, "#696969");
+    ctx.fillStyle = g; ctx.fillRect(x, 0, 16, 256);
+  }
+  ctx.fillStyle = "rgba(30,30,30,0.28)";
+  for (let y = 0; y < 256; y += 64) ctx.fillRect(0, y, 256, 2);
+  speckle(ctx, 256, 256, 1800, r, ["rgba(50,35,25,0.18)", "rgba(240,240,230,0.12)"], 2);
+  const t = canvasTex(c);
+  t.repeat.set(3, 2);
+  return t;
 }
 
 export function shingleTex() {
