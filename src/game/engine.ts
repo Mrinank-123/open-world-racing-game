@@ -26,6 +26,7 @@ import type { Notice, Progress } from "./progress";
 import { DRIFT_ZONES, JUMP_TIERS, MEDAL_NAME, PART_SPOTS, TRAPS, TRAP_TIERS, ZONE_TIERS, challengeList, medalFor } from "./activities";
 import { CALLS, SLOT_COLORS, type Net, type NetState } from "../net/net";
 import type { RaceHud, ActivityHud, GamePhase, HudState, Input, Popup, RadioLine, RunResult, RunStats, Settings, Toast, Tone } from "./types";
+import { applyMaterialQuality, disposeObjectTree } from "./resources";
 
 type PickupKind = "nitro" | "repair" | "cash";
 interface Pickup { kind: PickupKind; group: THREE.Group; x: number; z: number; alive: boolean }
@@ -172,6 +173,7 @@ export class Game {
     progress.onNotify = (n) => this.notify(n);
     this.container = container;
     this.settings = settings;
+    // Medium/High use FXAA in the composer; a Low-start renderer can use direct MSAA.
     this.renderer = new THREE.WebGLRenderer({ antialias: settings.quality === "low", powerPreference: "high-performance" });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -381,6 +383,7 @@ export class Game {
     const s = this.settings;
     const spec = CARS.find((c) => c.id === s.carId) ?? CARS[0];
     this.player.setCar(this.factory, spec, s.color, s.upgrades, { style: s.rim, color: s.rimColor });
+    if (this.player.model) applyMaterialQuality(this.player.model.root, s.quality);
   }
 
   private applyQuality() {
@@ -399,13 +402,10 @@ export class Game {
     this.post = null;
     this.resize();
     if (q !== "low") {
-      this.post = new PostFX(this.renderer, this.scene, this.camera, q === "high" ? 4 : 2);
+      this.post = new PostFX(this.renderer, this.scene, this.camera);
       this.resize();
     }
-    this.scene.traverse((o) => {
-      const m = (o as THREE.Mesh).material;
-      if (m) (Array.isArray(m) ? m : [m]).forEach((x) => (x.needsUpdate = true));
-    });
+    applyMaterialQuality(this.scene, q);
   }
 
   private applyEnvironment() {
@@ -2309,15 +2309,19 @@ export class Game {
     window.removeEventListener("blur", this.onBlur);
     window.removeEventListener("resize", this.resize);
     this.audio.stop();
-    this.remotes.dispose();
     this.post?.dispose();
+    this.post = null;
     this.atmos.dispose();
-    this.scene.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      mesh.geometry?.dispose();
-      const m = mesh.material;
-      if (m) (Array.isArray(m) ? m : [m]).forEach((x) => x.dispose());
-    });
+    // Collect the live scene before subsystem cleanup removes individual models.
+    // This catches invisible traffic, race scenery and crew tags as well as static batches.
+    disposeObjectTree(this.scene);
+    this.remotes.dispose();
+    this.director.reset();
+    this.race?.side.dispose();
+    this.race = null;
+    this.player.model?.dispose();
+    this.factory.dispose();
+    this.scene.clear();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();

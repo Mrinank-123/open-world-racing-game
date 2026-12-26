@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { MeshData, at, box, cyl, merge, paint, Batcher } from "./geo";
-import { blobShadowTex, glowTex, plateTex, policeDecal, radialTex } from "./textures";
+import { blobShadowTex, glowTex, plateTex, policeDecal, radialTex, tireTex } from "./textures";
 import type { BodyStyle, CarSpec } from "./types";
+import { disposeResources, materialTextures } from "./resources";
 
 export const CARS: CarSpec[] = [
   { id: "vesper", name: "Vesper S6", tagline: "Balanced all-rounder", body: "coupe", topSpeed: 62, accel: 24, handling: 1.05, nitro: 0.9, brake: 1.0, mass: 1.0, grip: 1.0, drift: 1.0, color: "#c3102f", price: 0, level: 1 },
@@ -338,7 +339,7 @@ export class CarModel {
     return x;
   }
   setBrake(on: boolean) {
-    this.tailMat.emissiveIntensity = on ? 4.5 : 1.0;
+    this.tailMat.emissiveIntensity = on ? 3.2 : 0.75;
   }
   spin(dist: number, steer: number) {
     for (const s of this.spinners) s.rotation.x += dist / this.wheelRadius;
@@ -365,12 +366,19 @@ export class CarModel {
 export class CarFactory {
   private styles = new Map<string, StyleGeo>();
   private wheels = new Map<string, { tire: THREE.BufferGeometry; rim: THREE.BufferGeometry }>();
-  readonly glass = new THREE.MeshStandardMaterial({ color: 0x131c26, metalness: 0.96, roughness: 0.04, envMapIntensity: 1.5 });
-  readonly trim = new THREE.MeshStandardMaterial({ color: 0x121317, roughness: 0.58, metalness: 0.3 });
-  readonly chrome = new THREE.MeshStandardMaterial({ color: 0xdde2e8, roughness: 0.18, metalness: 1 });
-  readonly rubber = new THREE.MeshStandardMaterial({ color: 0x121214, roughness: 0.88 });
-  readonly rim = new THREE.MeshStandardMaterial({ color: 0xc4cad3, roughness: 0.28, metalness: 0.95 });
-  readonly head = new THREE.MeshStandardMaterial({ color: 0xe6eeff, emissive: 0xfff0cc, emissiveIntensity: 1, roughness: 0.15 });
+  readonly glass = new THREE.MeshPhysicalMaterial({
+    color: 0x101a24, metalness: 0.32, roughness: 0.075, clearcoat: 1, clearcoatRoughness: 0.055,
+    ior: 1.5, specularIntensity: 1, specularColor: 0x9fb7cc, envMapIntensity: 1.8,
+  });
+  readonly trim = new THREE.MeshStandardMaterial({ color: 0x0d1014, roughness: 0.76, metalness: 0.16, envMapIntensity: 0.55 });
+  readonly chrome = new THREE.MeshStandardMaterial({ color: 0xe2e7ed, roughness: 0.12, metalness: 1, envMapIntensity: 1.4 });
+  readonly rubber = new THREE.MeshStandardMaterial({
+    color: 0x17181b, roughness: 0.9, metalness: 0.02, bumpMap: tireTex(), bumpScale: 0.018, envMapIntensity: 0.35,
+  });
+  readonly rim = new THREE.MeshStandardMaterial({ color: 0xc9d0d8, roughness: 0.22, metalness: 0.96, envMapIntensity: 1.35 });
+  readonly head = new THREE.MeshStandardMaterial({
+    color: 0xdce8f5, emissive: 0xfff0cc, emissiveIntensity: 1, roughness: 0.09, metalness: 0.18, envMapIntensity: 1.3,
+  });
   private shadow = new THREE.MeshBasicMaterial({
     map: blobShadowTex(), transparent: true, depthWrite: false, opacity: 0.75, polygonOffset: true, polygonOffsetFactor: -3,
   });
@@ -382,6 +390,7 @@ export class CarFactory {
   private glow = glowTex();
   private shadowGeo = new THREE.PlaneGeometry(2.9, 5.7).rotateX(-Math.PI / 2);
   private beamGeo = new THREE.PlaneGeometry(8, 13).rotateX(-Math.PI / 2);
+  private batchMaterials: THREE.Material[] = [];
 
   style(s: BodyStyle, lo = false) {
     const key = `${s}-${lo}`;
@@ -398,7 +407,7 @@ export class CarFactory {
 
   setNight(n: number) {
     this.head.emissiveIntensity = 0.25 + n * n * 3.6;
-    this.beamMat.opacity = n * 0.34;
+    this.beamMat.opacity = n * 0.24;
     this.beamMat.visible = n > 0.05;
   }
 
@@ -410,9 +419,11 @@ export class CarFactory {
     m.rear = g.rear;
     m.wheelRadius = g.prof.rad;
     const paintMat = m.own(new THREE.MeshPhysicalMaterial({
-      color: opts.police ? 0x10141d : color, metalness: 0.55, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.2,
+      color: opts.police ? 0x10141d : color, metalness: 0.42, roughness: 0.24, clearcoat: 0.92, clearcoatRoughness: 0.075, envMapIntensity: 1.35,
     }));
-    const tailMat = m.own(new THREE.MeshStandardMaterial({ color: 0x5c0808, emissive: 0xff160e, emissiveIntensity: 1, roughness: 0.25 }));
+    const tailMat = m.own(new THREE.MeshStandardMaterial({
+      color: 0x650b0b, emissive: 0xff160e, emissiveIntensity: 0.75, roughness: 0.18, metalness: 0.12, envMapIntensity: 1.1,
+    }));
     m.paintMat = paintMat;
     m.tailMat = tailMat;
     const add = (geo: THREE.BufferGeometry, mat: THREE.Material, cast = false) => {
@@ -423,7 +434,9 @@ export class CarFactory {
       return mesh;
     };
     add(g.paint, paintMat, true);
-    const white = opts.police ? m.own(new THREE.MeshPhysicalMaterial({ color: 0xeef0f3, metalness: 0.2, roughness: 0.3, clearcoat: 1 })) : null;
+    const white = opts.police ? m.own(new THREE.MeshPhysicalMaterial({
+      color: 0xeef0f3, metalness: 0.28, roughness: 0.24, clearcoat: 0.9, clearcoatRoughness: 0.08, envMapIntensity: 1.3,
+    })) : null;
     add(g.doors, white ?? paintMat, true);
     add(g.glass, this.glass, true);
     add(g.trim, this.trim, true);
@@ -474,7 +487,9 @@ export class CarFactory {
     }
 
     const wg = this.wheel(g.prof.rad, lo, opts.rimStyle ?? 0);
-    const rimMat = opts.rimColor ? m.own(new THREE.MeshStandardMaterial({ color: opts.rimColor, metalness: 0.95, roughness: 0.28 })) : this.rim;
+    const rimMat = opts.rimColor ? m.own(new THREE.MeshStandardMaterial({
+      color: opts.rimColor, metalness: 0.95, roughness: 0.22, envMapIntensity: 1.35,
+    })) : this.rim;
     const [tf, tr] = g.track;
     for (const [x, z, isFront] of [[-tf, g.prof.wf, 1], [tf, g.prof.wf, 1], [-tr, g.prof.wr, 0], [tr, g.prof.wr, 0]] as const) {
       const pivot = new THREE.Group();
@@ -500,13 +515,21 @@ export class CarFactory {
   }
 
   defineBatches(b: Batcher) {
-    b.define("car-paint", new THREE.MeshPhysicalMaterial({ vertexColors: true, metalness: 0.28, roughness: 0.4, clearcoat: 1, clearcoatRoughness: 0.12, envMapIntensity: 1.25 }));
-    b.define("car-glass", this.glass);
-    b.define("car-trim", this.trim);
-    b.define("car-chrome", this.chrome, false);
-    b.define("car-head", this.head, false);
-    b.define("car-tail", new THREE.MeshStandardMaterial({ color: 0x5c0808, emissive: 0xff160e, emissiveIntensity: 0.4 }), false);
-    b.define("car-decal", this.decal, false);
+    const define = <T extends THREE.Material>(key: string, mat: T, cast = true, receive = true) => {
+      this.batchMaterials.push(mat);
+      b.define(key, mat, cast, receive);
+    };
+    define("car-paint", new THREE.MeshPhysicalMaterial({
+      vertexColors: true, metalness: 0.42, roughness: 0.24, clearcoat: 0.92, clearcoatRoughness: 0.075, envMapIntensity: 1.35,
+    }));
+    define("car-glass", this.glass);
+    define("car-trim", this.trim);
+    define("car-chrome", this.chrome, false);
+    define("car-head", this.head, false);
+    define("car-tail", new THREE.MeshStandardMaterial({
+      color: 0x650b0b, emissive: 0xff160e, emissiveIntensity: 0.75, roughness: 0.18, metalness: 0.12, envMapIntensity: 1.1,
+    }), false);
+    define("car-decal", this.decal, false);
   }
 
   /** Bake a parked (static) car into the world batches. */
@@ -539,5 +562,31 @@ export class CarFactory {
       b.add("car-trim", wg.tire, wx, y + g.prof.rad, wz, yaw);
       b.add("car-chrome", wg.rim, wx, y + g.prof.rad, wz, yaw);
     }
+  }
+
+  /** Release cached LOD geometry and shared materials when the engine is torn down. */
+  dispose() {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+    const addMaterial = (m: THREE.Material) => {
+      materials.add(m);
+      materialTextures(m).forEach((t) => textures.add(t));
+    };
+    for (const g of this.styles.values()) {
+      [g.paint, g.doors, g.glass, g.trim, g.chrome, g.head, g.tail].forEach((geo) => geometries.add(geo));
+    }
+    for (const w of this.wheels.values()) {
+      geometries.add(w.tire);
+      geometries.add(w.rim);
+    }
+    geometries.add(this.shadowGeo);
+    geometries.add(this.beamGeo);
+    [this.glass, this.trim, this.chrome, this.rubber, this.rim, this.head, this.shadow, this.beamMat, this.decal, ...this.batchMaterials].forEach(addMaterial);
+    textures.add(this.glow);
+    disposeResources(geometries, materials, textures);
+    this.styles.clear();
+    this.wheels.clear();
+    this.batchMaterials = [];
   }
 }

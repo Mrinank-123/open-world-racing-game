@@ -4,6 +4,7 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { FXAAPass } from "three/examples/jsm/postprocessing/FXAAPass.js";
 
 const Grade = {
   uniforms: {
@@ -44,15 +45,18 @@ export class PostFX {
   bloom: UnrealBloomPass;
   grade: ShaderPass;
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, samples: number) {
+  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples });
+    // Multisampled HDR targets interact badly with UnrealBloom on some drivers.
+    // FXAA below gives Medium/High edges without that driver-dependent path.
+    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 0 });
     this.composer = new EffectComposer(renderer, rt);
     this.composer.addPass(new RenderPass(scene, camera));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.3, 0.5, 0.9);
     this.composer.addPass(this.bloom);
     this.grade = new ShaderPass(Grade);
     this.composer.addPass(this.grade);
+    this.composer.addPass(new FXAAPass());
     this.composer.addPass(new OutputPass());
   }
 
@@ -67,7 +71,6 @@ export class PostFX {
 
   dispose() {
     this.composer.passes.forEach((p) => p.dispose());
-    this.composer.renderTarget1.dispose();
-    this.composer.renderTarget2.dispose();
+    this.composer.dispose();
   }
 }

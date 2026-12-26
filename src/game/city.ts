@@ -100,10 +100,10 @@ export class City {
   readonly map: HTMLCanvasElement;
   signalTime = 0;
 
-  batch = new Batcher(192);
+  batch = new Batcher(256);
   factory: CarFactory;
   private glowing: { mat: THREE.MeshStandardMaterial; day: number; night: number }[] = [];
-  private wetMats: { mat: THREE.MeshStandardMaterial; rough: number; color: THREE.Color }[] = [];
+  private wetMats: { mat: THREE.MeshStandardMaterial; rough: number; color: THREE.Color; env: number }[] = [];
   private water: THREE.ShaderMaterial;
   private flags: THREE.Mesh[] = [];
   private boats: THREE.Object3D[] = [];
@@ -165,43 +165,65 @@ export class City {
     };
     const facade = (key: Style, image: HTMLImageElement, cols: T.Span[], rows: T.Span[], seed: number, lit: number, roughness: number, metalness: number) => {
       const t = T.facadeTextures(image, cols, rows, seed, lit);
-      b.define(key, glow(std({ map: t.map, emissiveMap: t.emissive, emissive: 0xffffff, roughness, metalness, vertexColors: true }), 0, 1.15));
+      const common: THREE.MeshStandardMaterialParameters = {
+        map: t.map, bumpMap: t.map, bumpScale: key === "glass" ? 0.018 : 0.045,
+        emissiveMap: t.emissive, emissive: 0xffffff, roughness, metalness,
+        vertexColors: true, envMapIntensity: key === "glass" ? 0.9 : 0.75,
+      };
+      // A restrained coat keeps glass reflective without clipping in low sunlight.
+      const mat = key === "glass"
+        ? new THREE.MeshPhysicalMaterial({ ...common, clearcoat: 0.28, clearcoatRoughness: 0.28 })
+        : std(common);
+      b.define(key, glow(mat, 0, key === "glass" ? 0.85 : 1.15));
     };
-    facade("glass", img.glass, [[0.012, 0.247], [0.258, 0.493], [0.507, 0.74], [0.752, 0.99]], [[0.027, 0.233], [0.283, 0.49], [0.542, 0.745], [0.797, 0.988]], 101, 0.4, 0.1, 0.65);
-    facade("stone", img.stone, [[0.057, 0.187], [0.307, 0.437], [0.558, 0.688], [0.81, 0.94]], [[0.033, 0.257], [0.366, 0.59], [0.698, 0.922]], 102, 0.34, 0.85, 0.05);
-    facade("brick", img.brick, [[0.067, 0.18], [0.317, 0.43], [0.568, 0.683], [0.82, 0.933]], [[0.052, 0.212], [0.303, 0.463], [0.555, 0.715], [0.802, 0.962]], 103, 0.38, 0.9, 0);
-    facade("modern", img.modern, [[0.047, 0.17], [0.29, 0.413], [0.533, 0.655], [0.777, 0.9]], [[0.03, 0.18], [0.275, 0.43], [0.523, 0.678], [0.773, 0.928]], 104, 0.42, 0.7, 0.05);
+    facade("glass", img.glass, [[0.012, 0.247], [0.258, 0.493], [0.507, 0.74], [0.752, 0.99]], [[0.027, 0.233], [0.283, 0.49], [0.542, 0.745], [0.797, 0.988]], 101, 0.4, 0.34, 0.3);
+    facade("stone", img.stone, [[0.057, 0.187], [0.307, 0.437], [0.558, 0.688], [0.81, 0.94]], [[0.033, 0.257], [0.366, 0.59], [0.698, 0.922]], 102, 0.34, 0.88, 0.03);
+    facade("brick", img.brick, [[0.067, 0.18], [0.317, 0.43], [0.568, 0.683], [0.82, 0.933]], [[0.052, 0.212], [0.303, 0.463], [0.555, 0.715], [0.802, 0.962]], 103, 0.38, 0.92, 0);
+    facade("modern", img.modern, [[0.047, 0.17], [0.29, 0.413], [0.533, 0.655], [0.777, 0.9]], [[0.03, 0.18], [0.275, 0.43], [0.523, 0.678], [0.773, 0.928]], 104, 0.42, 0.62, 0.08);
     const shops = T.facadeTextures(img.shops, [[0.02, 0.23], [0.27, 0.483], [0.525, 0.733], [0.78, 0.987]], [[0.375, 0.84]], 105, 1);
-    b.define("shops", glow(std({ map: shops.map, emissiveMap: shops.emissive, emissive: 0xffffff, roughness: 0.35, metalness: 0.15 }), 0.12, 1.1));
+    b.define("shops", glow(new THREE.MeshPhysicalMaterial({
+      map: shops.map, bumpMap: shops.map, bumpScale: 0.02, emissiveMap: shops.emissive, emissive: 0xffffff,
+      roughness: 0.32, metalness: 0.12, clearcoat: 0.25, clearcoatRoughness: 0.2, envMapIntensity: 1,
+    }), 0.12, 1.1));
     const signs = T.signAtlas();
     b.define("signs", glow(std({ map: signs, emissiveMap: signs, emissive: 0xffffff, roughness: 0.5 }), 0.08, 0.95), false);
     const ads = T.billboardAtlas();
     b.define("ads", glow(std({ map: ads, emissiveMap: ads, emissive: 0xffffff, roughness: 0.5 }), 0.15, 0.85), false);
-    b.define("roof", std({ map: T.roofTex(), vertexColors: true, roughness: 0.95 }));
+    const roof = T.roofTex();
+    const walk = T.sidewalkTex();
+    const grass = T.imageTex(img.grass);
+    const dirt = T.dirtTex();
+    const shingle = T.shingleTex();
+    b.define("roof", std({ map: roof, bumpMap: roof, bumpScale: 0.025, vertexColors: true, roughness: 0.95 }));
     b.define("solid", std({ vertexColors: true, roughness: 0.82 }));
-    b.define("metal", std({ vertexColors: true, roughness: 0.34, metalness: 0.8 }));
+    b.define("metal", std({ map: roof, bumpMap: roof, bumpScale: 0.008, vertexColors: true, roughness: 0.3, metalness: 0.78, envMapIntensity: 1.1 }));
     b.define("neon", new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), false, false);
     const ground = (key: string, p: THREE.MeshStandardMaterialParameters, wettable: boolean) => {
+      const detail: Record<string, number> = { lane: 0.004, trackroad: 0.035, terrain: 0.035, road: 0.004, cross: 0.005, walk: 0.018, paving: 0.014, lot: 0.004, grass: 0.035, dirt: 0.035, sand: 0.03, wood: 0.02 };
+      if (p.map && detail[key]) { p.bumpMap = p.map; p.bumpScale = detail[key]; }
+      p.envMapIntensity = wettable ? 0.8 : 0.45;
       const m = std(p);
       b.define(key, m, false, true);
-      if (wettable) this.wetMats.push({ mat: m, rough: m.roughness, color: m.color.clone() });
+      if (wettable) this.wetMats.push({ mat: m, rough: m.roughness, color: m.color.clone(), env: m.envMapIntensity });
     };
-    ground("lane", { map: T.laneTex(img.asphalt), roughness: 0.82, side: THREE.DoubleSide }, true);
-    ground("trackroad", { map: T.dirtTex(), color: 0xb89a74, roughness: 1, side: THREE.DoubleSide }, false);
-    ground("terrain", { map: T.imageTex(img.grass), vertexColors: true, roughness: 1 }, false);
-    ground("road", { map: T.roadSegmentTex(img.asphalt), roughness: 0.82 }, true);
-    ground("cross", { map: T.intersectionTex(img.asphalt), roughness: 0.82 }, true);
-    ground("walk", { map: T.sidewalkTex(), roughness: 0.88 }, true);
-    ground("paving", { map: T.pavingTex(), roughness: 0.72 }, true);
-    ground("lot", { map: T.parkingTex(img.asphalt), roughness: 0.82 }, true);
-    ground("grass", { map: T.imageTex(img.grass), color: 0xcfdcc0, roughness: 1 }, false);
-    ground("dirt", { map: T.dirtTex(), roughness: 1 }, false);
+    ground("lane", { map: T.laneTex(img.asphalt), roughness: 0.76, side: THREE.DoubleSide }, true);
+    ground("trackroad", { map: dirt, color: 0xb89a74, roughness: 1, side: THREE.DoubleSide }, false);
+    ground("terrain", { map: grass, vertexColors: true, roughness: 1 }, false);
+    ground("road", { map: T.roadSegmentTex(img.asphalt), roughness: 0.74 }, true);
+    ground("cross", { map: T.intersectionTex(img.asphalt), roughness: 0.76 }, true);
+    ground("walk", { map: walk, vertexColors: true, roughness: 0.82 }, true);
+    ground("paving", { map: T.pavingTex(), roughness: 0.68 }, true);
+    ground("lot", { map: T.parkingTex(img.asphalt), roughness: 0.76 }, true);
+    ground("grass", { map: grass, color: 0xcfdcc0, roughness: 1 }, false);
+    ground("dirt", { map: dirt, roughness: 1 }, false);
     ground("sand", { map: T.sandTex(), roughness: 1 }, false);
-    ground("wood", { map: T.woodTex(), roughness: 0.75 }, true);
+    ground("wood", { map: T.woodTex(), roughness: 0.68 }, true);
+    const corrugated = T.corrugatedTex();
+    b.define("warehouse", std({ map: corrugated, bumpMap: corrugated, bumpScale: 0.035, vertexColors: true, roughness: 0.68, metalness: 0.35, envMapIntensity: 0.8 }));
     const house = T.houseTextures();
-    b.define("house", glow(std({ map: house.map, emissiveMap: house.emissive, emissive: 0xffffff, vertexColors: true, roughness: 0.78 }), 0, 1.2));
-    b.define("shingle", std({ map: T.shingleTex(), vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }));
-    b.define("pool", std({ color: 0x2a8fb0, roughness: 0.04, metalness: 0.75, emissive: 0x0b3848 }), false);
+    b.define("house", glow(std({ map: house.map, bumpMap: house.map, bumpScale: 0.035, emissiveMap: house.emissive, emissive: 0xffffff, vertexColors: true, roughness: 0.78 }), 0, 1.2));
+    b.define("shingle", std({ map: shingle, bumpMap: shingle, bumpScale: 0.025, vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }));
+    b.define("pool", new THREE.MeshPhysicalMaterial({ color: 0x176b87, roughness: 0.12, metalness: 0.25, clearcoat: 1, clearcoatRoughness: 0.08, emissive: 0x062b3a, envMapIntensity: 1.35 }), false);
   }
 
   tree(kind: TreeKind, x: number, z: number, s = 1, y = 0.12) {
@@ -230,8 +252,8 @@ export class City {
     for (const s of [-1, 1]) {
       b.add("walk", planeGeo(4, len, 4), s * (HALF + 9), 0.14, 0);
       b.add("walk", planeGeo(len - 8, 4, 4), 0, 0.14, s * (HALF + 9));
-      b.add("solid", box(0.16, 0.15, len - 8), s * (HALF + 7), 0.07, 0, 0, 0xb6b2aa);
-      b.add("solid", box(len - 8, 0.15, 0.16), 0, 0.07, s * (HALF + 7), 0, 0xb6b2aa);
+      b.add("walk", box(0.16, 0.15, len - 8), s * (HALF + 7), 0.07, 0, 0, 0xb6b2aa);
+      b.add("walk", box(len - 8, 0.15, 0.16), 0, 0.07, s * (HALF + 7), 0, 0xb6b2aa);
     }
   }
 
@@ -243,8 +265,8 @@ export class City {
     const b = this.batch;
     b.add("walk", planeGeo(50, 50, 4), cx, 0.14, cz);
     for (const s of [-1, 1]) {
-      b.add("solid", box(0.16, 0.15, 50), cx + s * 25, 0.07, cz, 0, 0xbab6ad);
-      b.add("solid", box(50, 0.15, 0.16), cx, 0.07, cz + s * 25, 0, 0xbab6ad);
+      b.add("walk", box(0.16, 0.15, 50), cx + s * 25, 0.07, cz, 0, 0xbab6ad);
+      b.add("walk", box(50, 0.15, 0.16), cx, 0.07, cz + s * 25, 0, 0xbab6ad);
     }
     if (type !== "Z" && type !== "S" && type !== "R" && type !== "C") {
       this.person("loop", cx, cz, { w: 44.6, d: 44.6 });
@@ -349,6 +371,34 @@ export class City {
     }
   }
 
+  /** Shallow, batched cornices and mullions give the existing facades a readable silhouette. */
+  private facadeDetails(x: number, z: number, w: number, d: number, base: number, top: number, style: Style, face: [number, number]) {
+    const b = this.batch, st = STYLES[style];
+    const trim = style === "glass" ? 0x65717e : style === "brick" ? 0xc4b5a4 : 0xb8b2a8;
+    if (base > 1) b.add("solid", box(w + 0.34, 0.48, d + 0.34), x, base + 0.2, z, 0, style === "glass" ? 0x4c5662 : 0x8f887e);
+    const dirs: [number, number][] = face[0] || face[1] ? [face] : [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const step = st.floor * 2;
+    for (let y = base + step; y < top - 0.8; y += step) {
+      for (const [nx, nz] of dirs) {
+        if (nx) b.add(style === "glass" ? "metal" : "solid", box(0.12, 0.09, d + 0.12), x + nx * (w / 2 + 0.07), y, z, 0, trim);
+        if (nz) b.add(style === "glass" ? "metal" : "solid", box(w + 0.12, 0.09, 0.12), x, y, z + nz * (d / 2 + 0.07), 0, trim);
+      }
+    }
+    b.add("solid", box(w + 0.42, 0.26, d + 0.42), x, top - 0.12, z, 0, trim);
+    // A few projecting fins, rather than a dense row of new objects, catch the sun.
+    const [nx, nz] = dirs[0];
+    const length = nx ? d : w, bays = Math.max(2, Math.floor(length / st.bay));
+    for (let i = 1; i < bays; i += 3) {
+      const t = (i / bays - 0.5) * length;
+      const px = x + (nx ? nx * (w / 2 + 0.12) : t), pz = z + (nz ? nz * (d / 2 + 0.12) : t);
+      b.add("metal", nx ? box(0.1, top - base - 0.4, 0.16) : box(0.16, top - base - 0.4, 0.1), px, (base + top) / 2, pz, 0, trim);
+    }
+    const vent = Math.abs(Math.sin(x * 12.9898 + z * 78.233)) % 1;
+    if (vent < 0.55 && w > 12 && d > 12) {
+      b.add("metal", box(1.1, 0.35, 1.1), x + w * 0.22, top + 0.18, z - d * 0.2, 0, 0x777f88);
+    }
+  }
+
   private tower(x: number, z: number, w: number, d: number, floors: number, style: Style, r: () => number, face: [number, number]) {
     const st = STYLES[style];
     const b = this.batch;
@@ -361,11 +411,14 @@ export class City {
     b.add(style, facadeGeo(w, lower, d, st.tu, st.tv), x, base, z, 0, tint);
     let top = base + lower;
     this.roofCap(x, z, w, d, top, r, !setback);
+    this.facadeDetails(x, z, w, d, base, top, style, face);
     if (setback) {
       const w2 = w - st.bay * 2, d2 = d - st.bay;
       b.add(style, facadeGeo(w2, h - lower, d2, st.tu, st.tv), x, top, z, 0, tint);
+      const upperBase = top;
       top += h - lower;
       this.roofCap(x, z, w2, d2, top, r, true);
+      this.facadeDetails(x, z, w2, d2, upperBase, top, style, face);
     }
     // vertical corner trim
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.add("metal", box(0.3, lower, 0.3), x + (sx * w) / 2, base + lower / 2, z + (sz * d) / 2, 0, style === "glass" ? 0x6d7787 : 0xb7ad9c);
@@ -429,9 +482,18 @@ export class City {
         const top = base + floors * st.floor;
         this.roofCap(x, z, w, d, top, r, false);
         b.add("solid", box(w + 0.6, 0.35, d + 0.6), x, top - 0.1, z, 0, style === "brick" ? 0xd8cdbd : 0x50545c);
+        this.facadeDetails(x, z, w, d, base, top, style, [sx, sz]);
         if (!shops) {
           b.add("solid", box(2.2, 2.9, 0.2), x, 1.6, z + (sz * (d + 0.1)) / 2, 0, 0x2c3440);
           b.add("solid", box(3.2, 0.2, 1.2), x, 3.15, z + (sz * (d + 1.1)) / 2, 0, 0x6e2e2a);
+          // A restrained balcony on selected homes adds depth without changing footprints.
+          const balcony = Math.abs(Math.sin(x * 4.17 + z * 9.31)) % 1;
+          if (balcony < 0.42) {
+            const bx = x + (balcony < 0.21 ? -w * 0.22 : w * 0.22), by = base + st.floor * 1.55, bz = z + sz * (d / 2 + 0.55);
+            b.add("solid", box(3.6, 0.16, 1.1), bx, by, bz, 0, 0xb9b2a8);
+            b.add("metal", box(3.6, 0.07, 0.07), bx, by + 0.58, bz + sz * 0.5, 0, 0x4c5964);
+            for (const rx of [-1.65, 0, 1.65]) b.add("metal", box(0.06, 0.58, 0.06), bx + rx, by + 0.29, bz + sz * 0.5, 0, 0x4c5964);
+          }
           for (const k of [-6, 6]) this.tree("bush", x + k, z + (sz * (d + 1.4)) / 2, 1, 0.16);
         }
         this.colliders.addRect(x, z, w + 0.4, d + 0.4, top);
@@ -1163,9 +1225,10 @@ export class City {
 
   setWet(w: number) {
     for (const m of this.wetMats) {
-      m.mat.roughness = m.rough * (1 - w * 0.8);
-      m.mat.metalness = w * 0.35;
-      m.mat.color.copy(m.color).multiplyScalar(1 - w * 0.35);
+      m.mat.roughness = m.rough * (1 - w * 0.72);
+      m.mat.metalness = w * 0.28;
+      m.mat.envMapIntensity = m.env + w * 0.65;
+      m.mat.color.copy(m.color).multiplyScalar(1 - w * 0.22);
     }
   }
 
