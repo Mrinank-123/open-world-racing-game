@@ -26,7 +26,7 @@ import { careerMeta, rivalProfile, syncCareerProgress } from "./career";
 import type { Notice, Progress } from "./progress";
 import { DRIFT_ZONES, JUMP_TIERS, MEDAL_NAME, PART_SPOTS, TRAPS, TRAP_TIERS, ZONE_TIERS, challengeList, medalFor } from "./activities";
 import { CALLS, SLOT_COLORS, type Net, type NetState } from "../net/net";
-import type { RaceHud, ActivityHud, GamePhase, HudState, Input, Popup, RadioLine, RunResult, RunStats, Settings, Toast, Tone } from "./types";
+import type { RaceHud, ActivityHud, GamePhase, HudState, Input, Popup, RadioLine, RunResult, RunStats, Settings, Toast, Tone, WorldEventKind, WorldMapEvent } from "./types";
 import { applyMaterialQuality, disposeObjectTree } from "./resources";
 import { Showroom } from "./showroom";
 import { appearanceFromSettings, normalizeUpgrades } from "./garage";
@@ -36,6 +36,7 @@ interface Pickup { kind: PickupKind; group: THREE.Group; x: number; z: number; a
 
 const NO_INPUT: Input = { throttle: false, brake: false, left: false, right: false, nitro: false, handbrake: false };
 const PICKUP_COLOR: Record<PickupKind, number> = { nitro: 0x19c8ff, repair: 0x2ee66b, cash: 0xffc52e };
+const WORLD_COLORS: Record<WorldEventKind, string> = { race: "#ffcc33", sprint: "#ff9f43", camera: "#35d4ff", drift: "#ff8a2a", timetrial: "#b06bff", highway: "#ffd34d", rival: "#ff3b6b", police: "#ff4257", drop: "#ffc83a", racer: "#ffb020", courier: "#ff3b3b" };
 const PAINTS = [0xc3102f, 0x0b6fe0, 0xf0a400, 0x1e9e5a, 0x7a3fd1, 0xe9edf3, 0x15171c, 0xff5a1f];
 /** fog colour, how strongly it applies, and visibility range multiplier per district */
 const DISTRICT_AIR: Record<District, [number, number, number]> = {
@@ -180,6 +181,7 @@ export class Game {
   private driftReported = 0;
   private pursuitPeak = 0;
   private discT = 0;
+  private worldActivity = 0;
 
   constructor(container: HTMLElement, images: Images, settings: Settings, progress: Progress) {
     this.progress = progress;
@@ -313,6 +315,7 @@ export class Game {
       takedowns: () => this.run.takedowns,
       score: () => this.run.score,
       driftScore: () => this.zone.score,
+      speedTrap: (id, kmh) => this.director.speedTrap(id, kmh),
     });
     this.police.planned = (distance) => {
       const n = this.nav;
@@ -379,6 +382,114 @@ export class Game {
   missionSpot(id: string) {
     return this.director.spot(id);
   }
+
+  canOpenWorldMap() {
+    return this.localFreeRoam();
+  }
+
+  /** Start a nearby free-roam offer without resetting the player's open-world run. */
+  startWorldEvent(id: string): boolean {
+    if (!this.localFreeRoam() || this.director.mission || this.director.event || this.phase !== "playing") return false;
+    const offer = this.director.worldMapEvents().find((e) => e.id === id && !e.active);
+    if (!offer) return false;
+    const d = Math.hypot(this.player.x - offer.start.x, this.player.z - offer.start.z);
+    if (d > 14 || this.player.speed > 6) {
+      this.director.navigateWorld(id);
+      this.popup("GPS SET", `${offer.name} • ${Math.round(d)} m`, "cyan");
+      return false;
+    }
+    const started = this.director.beginWorldEvent(id);
+    if (!started) {
+      this.popup("EVENT UNAVAILABLE", "cooldown or police activity", "white");
+      return false;
+    }
+    const start = started.start;
+    // Move to the grid without the full-run reset: damage, tyres and nitro are
+    // part of the open-world run and must survive entering a local opportunity.
+    this.player.x = start.x;
+    this.player.z = start.z;
+    this.player.yaw = start.yaw;
+    this.player.y = this.city.ground(start.x, start.z).y;
+    this.player.resetMotion();
+    this.traffic.resetAll(start.x, start.z);
+    this.clearAround(start.x + Math.sin(start.yaw) * 18, start.z + Math.cos(start.yaw) * 18, 45);
+    this.nav.clear();
+    this.camYaw = start.yaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
+    this.phase = "countdown";
+    this.countdown = 2.6;
+    this.lastCount = 0;
+    this.noteActivity(3);
+    return true;
+  }
+
+  navigateWorldEvent(id: string) {
+    if (this.localFreeRoam()) this.director.navigateWorld(id);
+  }
+  worldMapEvents(): WorldMapEvent[] {
+    return this.director.worldMapEvents();
+  }
+  debugOffer(kind: WorldEventKind = "race") {
+    return this.director.offerEvent(kind, true)?.id ?? null;
+  }
+
+  private mapTransform(c: HTMLCanvasElement) {
+    const k = Math.min(c.width / (MAP.maxX - MAP.minX), c.height / (MAP.maxZ - MAP.minZ));
+    return { k, ox: (c.width - (MAP.maxX - MAP.minX) * k) / 2, oy: (c.height - (MAP.maxZ - MAP.minZ) * k) / 2,
+      x: (x: number) => (c.width - (MAP.maxX - MAP.minX) * k) / 2 + (x - MAP.minX) * k,
+      z: (z: number) => (c.height - (MAP.maxZ - MAP.minZ) * k) / 2 + (z - MAP.minZ) * k };
+  }
+
+  /** Draw the full world map with the same RoadNet image and live opportunity markers. */
+  drawWorldMap(c: HTMLCanvasElement) {
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    const t = this.mapTransform(c), p = this.player;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = "#101a18";
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(this.city.map, t.ox, t.oy, (MAP.maxX - MAP.minX) * t.k, (MAP.maxZ - MAP.minZ) * t.k);
+    const dot = (x: number, z: number, r: number, color: string) => {
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(t.x(x), t.z(z), r, 0, Math.PI * 2); ctx.fill();
+    };
+    for (const e of this.director.worldMapEvents()) {
+      const color = WORLD_COLORS[e.kind];
+      if (e.active) {
+        dot(e.x, e.z, 10, color);
+        continue;
+      }
+      dot(e.start.x, e.start.z, 6, color);
+    }
+    for (const r of this.director.rivals) dot(r.x, r.z, 5, "#ff3b6b");
+    if (this.director.event?.car && !this.director.rivals.length) dot(this.director.event.car.x, this.director.event.car.z, 5, "#ffb020");
+    for (const cop of [...this.police.cops, ...this.police.blockers]) {
+      if (!cop.active) continue;
+      const near = Math.hypot(cop.x - p.x, cop.z - p.z) < 220;
+      if (this.police.stars > 0 || near) dot(cop.x, cop.z, cop.down ? 3 : 4, cop.down ? "#666666" : cop.chasing ? "#ff2d45" : "#8fb6ff");
+    }
+    if (this.nav.route.length > 1) {
+      ctx.strokeStyle = "#20e0ff"; ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.beginPath();
+      this.nav.route.forEach((q, i) => i ? ctx.lineTo(t.x(q.x), t.z(q.z)) : ctx.moveTo(t.x(q.x), t.z(q.z)));
+      ctx.stroke();
+    }
+    dot(p.x, p.z, 6, "#ffffff");
+    dot(p.x, p.z, 3, "#20e0ff");
+  }
+
+  worldMapPick(c: HTMLCanvasElement, clientX: number, clientY: number): string | null {
+    const rect = c.getBoundingClientRect(), t = this.mapTransform(c);
+    const x = (clientX - rect.left) * (c.width / Math.max(1, rect.width)), y = (clientY - rect.top) * (c.height / Math.max(1, rect.height));
+    let best: { id: string; d: number } | null = null;
+    for (const e of this.director.worldMapEvents()) {
+      const ex = t.x(e.active ? e.x : e.start.x), ez = t.z(e.active ? e.z : e.start.z);
+      const d = Math.hypot(x - ex, y - ez);
+      if (d < 18 && (!best || d < best.d)) best = { id: e.id, d };
+    }
+    return best?.id ?? null;
+  }
+
   /** Re-reads saved progress (collected parts) after loading or resetting a save. */
   refreshWorld() {
     for (const p of this.parts) {
@@ -454,6 +565,7 @@ export class Game {
     this.settings = { ...s, upgrades };
     this.audio.setVolumes(s.master, s.music, s.sfx);
     this.traffic.view = s.quality === "high" ? 250 : s.quality === "medium" ? 180 : 120;
+    this.traffic.setQuality(s.quality);
     if (force || prev.quality !== s.quality) this.applyQuality();
     if (force || prev.timeOfDay !== s.timeOfDay || prev.weather !== s.weather) this.applyEnvironment();
     if (force || prev.carId !== s.carId || appearanceChanged) this.setCar();
@@ -573,6 +685,7 @@ export class Game {
       this.say("YOU", CALLS[i]);
     }
     if (k === "enter" && this.director.prompt) this.onMission?.(this.director.prompt.id);
+    else if (k === "enter" && this.director.worldPrompt) this.startWorldEvent(this.director.worldPrompt.id);
     if (k === "f") this.bulletTime();
     if (k === "r") this.resetCar();
     if (k === "h") this.horn();
@@ -616,6 +729,7 @@ export class Game {
   horn() {
     this.audio.horn(0.12);
     this.threats.push({ x: this.player.x, z: this.player.z, vx: Math.sin(this.player.yaw) * 12, vz: Math.cos(this.player.yaw) * 12 });
+    this.noteActivity(2);
   }
   resetCar() {
     if (this.race) {
@@ -674,6 +788,8 @@ export class Game {
     this.endRaceScene();
     this.police.reset();
     this.people.reset();
+    this.traffic.setAmbience(0, 0.5, false);
+    this.people.setAmbience(0, 0.5, false);
     this.city.props.reset();
     this.skids.clear();
     this.run = freshRun();
@@ -684,6 +800,7 @@ export class Game {
     this.checkpoints = [];
     this.bustT = this.driftCombo = this.repairCd = this.slowT = this.dmgFlash = this.camShake = 0;
     this.combo = this.comboT = 0;
+    this.worldActivity = 0;
     this.nav.clear();
     this.director.reset();
     this.chevrons.visible = false;
@@ -839,6 +956,22 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ events
+  /** The new ambience and opportunity layer is intentionally solo free-roam only. */
+  private localFreeRoam() {
+    return this.settings.mode === "freeroam" && !this.race && !this.crew?.online;
+  }
+
+  private noteActivity(amount: number) {
+    if (!this.localFreeRoam()) return;
+    this.worldActivity = clamp(this.worldActivity + amount, 0, 100);
+    const district = districtAt(this.player.x, this.player.z);
+    this.director.noteActivity(amount, district);
+    if (amount >= 3) {
+      this.people.alert(this.player.x, this.player.z, 28 + amount * 2);
+      this.traffic.react(this.player.x, this.player.z, 35 + amount);
+    }
+  }
+
   private popup(title: string, sub = "", tone: Tone = "white", big = false) {
     this.popups = this.popups.filter((p) => p.title !== title);
     this.popups.push({ id: this.nextId++, title, sub, tone, big, born: performance.now() });
@@ -862,6 +995,7 @@ export class Game {
     if (this.combo >= 3 && label) this.popup(`COMBO ×${this.comboMult().toFixed(2).replace(/0$/, "")}`, label, "gold");
   }
   private onTakedown(x: number, z: number) {
+    this.noteActivity(18);
     this.run.takedowns++;
     this.progress.stat("takedowns", 1);
     this.award(1500, 1200);
@@ -876,6 +1010,7 @@ export class Game {
     }
   }
   private onHeat(stars: number) {
+    this.noteActivity(3 + stars);
     const subs = ["", "police are onto you", "more units joining", "roadblocks authorized", "helicopter and spike strips", "every unit in Calder Bay"];
     this.popup(`HEAT LEVEL ${stars}`, subs[stars], "red", true);
     this.audio.heatUp(stars);
@@ -883,6 +1018,7 @@ export class Game {
     if (lines[stars]) this.say("DISPATCH", lines[stars]);
   }
   private onEvaded(bounty: number) {
+    this.noteActivity(8);
     this.run.escapes++;
     const claim = this.progress.claimPoliceEscape(bounty);
     this.run.bonusXp += claim.xp;
@@ -1035,7 +1171,9 @@ export class Game {
     if (this.countdown <= 0) {
       this.phase = "playing";
       const mode = this.settings.mode;
-      if (mode === "pursuit") {
+      const worldStarted = !!this.director.event && !this.director.mission;
+      if (worldStarted) this.director.goWorld();
+      else if (mode === "pursuit") {
         this.police.addHeat(30);
         this.popup("GET AWAY", "lose the police to bank your bounty", "gold");
         try {
@@ -1115,6 +1253,7 @@ export class Game {
       if (this.driftCombo > 45) {
         const pts = Math.round(this.driftCombo);
         this.award(pts, pts / 6);
+        this.noteActivity(2);
         this.popup("DRIFT", `+${pts}`, "cyan");
         if (this.police.stars > 0) this.police.addHeat(1.2);
         this.bumpCombo(1);
@@ -1152,6 +1291,8 @@ export class Game {
       const prevBest = this.progress.best(`trap:${c.id}`);
       const isBest = this.progress.record(`trap:${c.id}`, Math.round(kmh));
       this.progress.stat("speedCams", 1);
+      this.director.speedTrap(c.id, kmh);
+      this.noteActivity(6);
       this.popup("SPEED TRAP", `${Math.round(kmh)} km/h${isBest ? "  •  NEW BEST" : ""}  •  +${bonus}`, isBest ? "gold" : "white", isBest);
       const tier = medalFor(kmh, TRAP_TIERS);
       if (tier > medalFor(prevBest, TRAP_TIERS)) {
@@ -1589,6 +1730,7 @@ export class Game {
         p.vx *= keep;
         p.vz *= keep;
         this.run.smashed++;
+        this.noteActivity(1.5);
         this.award(40, 10);
         this.audio.smash();
         this.camShake = Math.min(1, this.camShake + 0.14);
@@ -1642,6 +1784,7 @@ export class Game {
         if (Math.abs(dx * fx + dz * fz) < 1.8 && Math.abs(dx * fz - dz * fx) < 4) {
           car.nearCd = 5;
           this.run.nearMisses++;
+          this.noteActivity(3);
           this.award(250, 60);
           p.nitro = Math.min(100, p.nitro + 9);
           this.popup("NEAR MISS", "+250  •  nitro up", "gold");
@@ -1825,7 +1968,13 @@ export class Game {
     for (const c of this.traffic.cars) if (c.active && c.state === "knocked" && Math.hypot(c.vx, c.vz) > 1.5) this.threats.push({ x: c.x, z: c.z, vx: c.vx, vz: c.vz });
 
     const siren = this.police.stars > 0 ? this.police.nearest(p.x, p.z) : null;
-    this.traffic.update(dt, { x: p.x, z: p.z, speed: p.speed, yaw: p.yaw }, siren, this.camera);
+    this.worldActivity = Math.max(0, this.worldActivity - dt * 2);
+    const activityDistrict = districtAt(p.x, p.z);
+    const ambience = this.localFreeRoam();
+    const activity = this.director.activityAt(activityDistrict);
+    this.traffic.setAmbience(this.atmos.night, activity, ambience);
+    this.people.setAmbience(this.atmos.night, activity, ambience);
+    this.traffic.update(dt, { x: p.x, z: p.z, speed: p.speed, yaw: p.yaw }, siren, this.camera, 0, ambience ? this.people.pedestrians() : []);
     const focus = new THREE.Vector3(p.x, p.y, p.z);
     this.people.update(dt, this.camera, focus, this.threats, this.city);
     this.wildlife.update(dt, this.threats, focus);
@@ -1859,7 +2008,7 @@ export class Game {
     this.updateLights(dt);
 
     const playing = this.phase === "playing" || this.phase === "countdown";
-    this.director.update(dt, this.phase === "playing", this.settings.mode === "freeroam" && !this.crew?.online, this.settings.mode === "freeroam" && !this.crew?.online, this.nav.info?.remaining ?? 0);
+    this.director.update(dt, this.phase === "playing", this.localFreeRoam(), this.localFreeRoam(), this.nav.info?.remaining ?? 0);
     const dest = this.destination();
     if (playing && dest) this.nav.update(dt, p.x, p.z, p.yaw, p.speed, dest, dest.name, this.police.roadblock);
     else if (playing && this.nav.destination) this.nav.clear();
@@ -2217,7 +2366,11 @@ export class Game {
       mission: this.director.hud(),
       race: this.raceHud(),
       prompt: this.director.prompt ? { id: this.director.prompt.id, name: this.director.prompt.name, kind: KIND_LABEL[this.director.prompt.kind], icon: KIND_ICON[this.director.prompt.kind], brief: this.director.prompt.brief } : null,
+      worldPrompt: this.director.worldPrompt,
       district: DISTRICT_NAMES[districtAt(p.x, p.z)],
+      worldActivity: this.worldActivity / 100,
+      districtActivity: this.director.activityAt(districtAt(p.x, p.z)),
+      worldMapAvailable: this.localFreeRoam(),
       checkpoint: this.settings.mode === "checkpoint" && cp ? { index: this.cpIndex, total: this.checkpoints.length, distance: this.nav.info?.remaining ?? 0, timeLeft: this.cpTime } : null,
     };
   }
@@ -2309,7 +2462,7 @@ export class Game {
       ctx.lineTo(h.x - 7 / k, h.z - 1 / k);
       ctx.fill();
     }
-    if (this.settings.mode === "freeroam" && !this.crew?.online) for (const m of this.director.startMarkers()) {
+    if (this.localFreeRoam()) for (const m of this.director.startMarkers()) {
       dot(m.x, m.z, 7, "#ffffff");
       dot(m.x, m.z, 5, m.rival ? "#ff3b6b" : "#b06bff");
     }

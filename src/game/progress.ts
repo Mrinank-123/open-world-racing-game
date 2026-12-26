@@ -4,7 +4,7 @@ import {
   RIM_COLORS, UPGRADE_COST, UPGRADE_KEYS, UPGRADE_LABEL, appearanceFromSettings, defaultAppearance,
   canonicalUpgradeKey, normalizeAppearanceForBody, normalizeUpgrades, upgradeLevel, withUpgradeLevel, type UpgradeInput, type UpgradeKey,
 } from "./garage";
-import type { CarAppearance, CarId, Difficulty, Mode, Quality, RunStats, Settings, TimeOfDay, Upgrades, Weather } from "./types";
+import type { CarAppearance, CarId, Difficulty, Mode, Quality, RunStats, Settings, TimeOfDay, Upgrades, Weather, WorldEventKind } from "./types";
 
 export { RIM_COLORS, UPGRADE_COST, UPGRADE_KEYS, UPGRADE_LABEL };
 export type { UpgradeKey };
@@ -21,7 +21,17 @@ export interface PurchaseRecord {
 export interface CareerEventSave {
   attempts: number; wins: number; bestTime: number | null; bestScore: number; bestPosition: number; lastPlayed: number; lastResult: "won" | "lost" | null;
 }
-export interface RivalSave { defeated: boolean; wins: number; losses: number; reputation: number }
+export interface RivalSave {
+  defeated: boolean; wins: number; losses: number; reputation: number;
+  encounters?: number; bestTime?: number | null; lastPlayed?: number; lastResult?: "won" | "lost" | null;
+}
+export interface WorldEventSave {
+  kind: WorldEventKind; attempts: number; wins: number; bestTime: number | null; bestScore: number; lastPlayed: number; lastResult: "won" | "lost" | null;
+}
+export interface WorldSave { events: Record<string, WorldEventSave> }
+export const WORLD_REPLAY_LIMIT = 3;
+export const WORLD_COOLDOWN_MS = 120_000;
+const WORLD_KINDS: WorldEventKind[] = ["drop", "racer", "courier", "race", "sprint", "camera", "drift", "timetrial", "highway", "rival", "police"];
 export interface CareerRace {
   id: string; eventId: string; name: string; kind: string; won: boolean; position: number; time: number; score: number;
   cash: number; reputation: number; carId: CarId; at: number; rivals: string[];
@@ -34,7 +44,7 @@ export interface CareerSave {
 export interface SaveData {
   v: 2; name: string; cash: number; xp: number; reputation: number; sel: CarId; owned: CarId[]; cars: Partial<Record<CarId, CarSave>>; prefs: Prefs;
   stats: Record<string, number>; ach: Record<string, number>; rec: Record<string, number>; parts: string[]; found: string[]; best: number;
-  career: CareerSave; races: CareerRace[]; purchases: PurchaseRecord[];
+  career: CareerSave; world: WorldSave; races: CareerRace[]; purchases: PurchaseRecord[];
 }
 export interface Notice { kind: "achievement" | "level" | "reward"; title: string; sub: string }
 
@@ -80,6 +90,7 @@ export const levelFor = (xp: number) => {
 };
 
 const emptyCareer = (): CareerSave => ({ events: {}, rivals: {}, milestones: [], policeDay: "", policeEscapes: 0 });
+const emptyWorld = (): WorldSave => ({ events: {} });
 const defaults = (): SaveData => ({
   v: 2, name: `Driver${100 + Math.floor(Math.random() * 900)}`, cash: 2500, xp: 0, reputation: 0, sel: "vesper", owned: ["vesper"], cars: {},
   prefs: {
@@ -88,7 +99,7 @@ const defaults = (): SaveData => ({
     master: 0.9, music: 0.7, sfx: 0.9, shake: 1,
   },
   stats: {}, ach: {}, rec: {}, parts: [], found: [], best: 0,
-  career: emptyCareer(), races: [], purchases: [],
+  career: emptyCareer(), world: emptyWorld(), races: [], purchases: [],
 });
 
 const object = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
@@ -97,7 +108,7 @@ const nonNegative = (v: unknown, fallback = 0) => Math.max(0, number(v, fallback
 const stringList = (v: unknown) => Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string"))] : [];
 const choice = <T extends string>(v: unknown, values: readonly T[], fallback: T): T => values.includes(v as T) ? v as T : fallback;
 const clampNumber = (v: unknown, fallback: number, min: number, max: number) => Math.max(min, Math.min(max, number(v, fallback)));
-const SAVE_KEYS = ["v", "name", "cash", "xp", "reputation", "owned", "sel", "cars", "prefs", "stats", "ach", "rec", "parts", "found", "best", "career", "races", "purchases", "rep"] as const;
+const SAVE_KEYS = ["v", "name", "cash", "xp", "reputation", "owned", "sel", "cars", "prefs", "stats", "ach", "rec", "parts", "found", "best", "career", "world", "races", "purchases", "rep"] as const;
 const looksLikeSave = (value: unknown): boolean => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const save = value as Record<string, unknown>;
@@ -131,12 +142,32 @@ function normalizeCareer(value: unknown): CareerSave {
   }
   for (const [id, raw] of Object.entries(object(c.rivals))) {
     const r = object(raw);
-    rivals[id] = { defeated: r.defeated === true, wins: Math.floor(nonNegative(r.wins)), losses: Math.floor(nonNegative(r.losses)), reputation: nonNegative(r.reputation) };
+    rivals[id] = {
+      defeated: r.defeated === true, wins: Math.floor(nonNegative(r.wins)), losses: Math.floor(nonNegative(r.losses)), reputation: nonNegative(r.reputation),
+      encounters: Math.floor(nonNegative(r.encounters)), bestTime: typeof r.bestTime === "number" && Number.isFinite(r.bestTime) && r.bestTime > 0 ? r.bestTime : null,
+      lastPlayed: nonNegative(r.lastPlayed), lastResult: r.lastResult === "won" || r.lastResult === "lost" ? r.lastResult : null,
+    };
   }
   return {
     events, rivals, milestones: stringList(c.milestones), policeDay: typeof c.policeDay === "string" ? c.policeDay.slice(0, 10) : "",
     policeEscapes: Math.floor(nonNegative(c.policeEscapes)),
   };
+}
+
+function normalizeWorld(value: unknown): WorldSave {
+  const events: WorldSave["events"] = {};
+  const entries = Object.entries(object(object(value).events)).sort((a, b) => nonNegative(object(b[1]).lastPlayed) - nonNegative(object(a[1]).lastPlayed)).slice(0, 120);
+  for (const [id, raw] of entries) {
+    const e = object(raw);
+    events[id.slice(0, 100)] = {
+      kind: choice(e.kind, WORLD_KINDS, "race"),
+      attempts: Math.floor(nonNegative(e.attempts)), wins: Math.floor(nonNegative(e.wins)),
+      bestTime: typeof e.bestTime === "number" && Number.isFinite(e.bestTime) && e.bestTime > 0 ? e.bestTime : null,
+      bestScore: nonNegative(e.bestScore), lastPlayed: nonNegative(e.lastPlayed),
+      lastResult: e.lastResult === "won" || e.lastResult === "lost" ? e.lastResult : null,
+    };
+  }
+  return { events };
 }
 
 function normalizePurchases(value: unknown): PurchaseRecord[] {
@@ -183,7 +214,7 @@ function normalizeSave(value: unknown, base: SaveData): SaveData {
     cash: nonNegative(s.cash, base.cash), xp: nonNegative(s.xp, base.xp), reputation: nonNegative(s.reputation, base.reputation), best: nonNegative(s.best, base.best),
     owned, sel: owned.includes(s.sel as CarId) ? s.sel as CarId : "vesper", cars, prefs: normalizePrefs(s.prefs, base.prefs),
     stats: { ...numeric(s.stats), level: levelFor(nonNegative(s.xp, base.xp)), carsOwned: owned.length, partsCount: stringList(s.parts).length, foundCount: stringList(s.found).length }, ach: numeric(s.ach), rec: numeric(s.rec), parts: stringList(s.parts), found: stringList(s.found),
-    career: normalizeCareer(s.career), races, purchases: normalizePurchases(s.purchases),
+    career: normalizeCareer(s.career), world: normalizeWorld(s.world), races, purchases: normalizePurchases(s.purchases),
   };
 }
 
@@ -472,6 +503,60 @@ export class Progress {
     const newCars = CARS.filter((c) => !beforeCars.has(c.id) && this.carUnlocked(c.id)).map((c) => c.id);
     this.touch();
     return { firstWin, newRivals, newCars };
+  }
+
+  /** Whether a free-roam opportunity is outside its saved cooldown. */
+  worldEventReady(id: string, now = Date.now()) {
+    const record = this.data.world.events[id];
+    return !record || now - record.lastPlayed >= WORLD_COOLDOWN_MS;
+  }
+
+  /** Current payout multiplier for an opportunity, before its next attempt. */
+  worldRewardFactor(id: string) {
+    const wins = this.data.world.events[id]?.wins ?? 0;
+    return wins === 0 ? 1 : wins < WORLD_REPLAY_LIMIT ? 0.25 : 0;
+  }
+
+  /**
+   * Persist a free-roam attempt and calculate its bounded reward multiplier.
+   * Named rivals use the existing career rival record, not a second rival save.
+   */
+  completeWorldEvent(id: string, kind: WorldEventKind, won: boolean, time: number, score: number, rivalId?: string): {
+    firstWin: boolean; newRival: boolean; rewardFactor: number; rivalReputation: number;
+  } {
+    const old = this.data.world.events[id] ?? {
+      kind, attempts: 0, wins: 0, bestTime: null as number | null, bestScore: 0, lastPlayed: 0, lastResult: null as "won" | "lost" | null,
+    };
+    const firstWin = won && old.wins === 0;
+    const rewardFactor = won ? this.worldRewardFactor(id) : 0;
+    const now = Date.now();
+    this.data.world.events[id] = {
+      kind, attempts: old.attempts + 1, wins: old.wins + (won ? 1 : 0),
+      bestTime: won && time > 0 && (old.bestTime === null || time < old.bestTime) ? time : old.bestTime,
+      bestScore: Math.max(old.bestScore, Math.round(score)), lastPlayed: now, lastResult: won ? "won" : "lost",
+    };
+    // Keep the save bounded even if a player visits hundreds of generated locations.
+    const entries = Object.entries(this.data.world.events).sort((a, b) => b[1].lastPlayed - a[1].lastPlayed).slice(0, 120);
+    this.data.world.events = Object.fromEntries(entries);
+
+    let newRival = false, rivalReputation = 0;
+    if (rivalId) {
+      const previous = this.data.career.rivals[rivalId];
+      const rival: RivalSave = previous ?? { defeated: false, wins: 0, losses: 0, reputation: 0 };
+      if (won) {
+        rival.wins++;
+        if (!rival.defeated) { rival.defeated = true; newRival = true; }
+      } else rival.losses++;
+      rival.encounters = (rival.encounters ?? 0) + 1;
+      rival.bestTime = won && time > 0 && (rival.bestTime == null || time < rival.bestTime) ? time : rival.bestTime ?? null;
+      rival.lastPlayed = now;
+      rival.lastResult = won ? "won" : "lost";
+      rivalReputation = won && rewardFactor > 0 ? Math.round((newRival ? 50 : 10) * rewardFactor) : 0;
+      rival.reputation += rivalReputation;
+      this.data.career.rivals[rivalId] = rival;
+    }
+    this.touch();
+    return { firstWin, newRival, rewardFactor, rivalReputation };
   }
 
   /** The first paid escape each UTC day; later escapes still count in stats/achievements. */

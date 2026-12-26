@@ -2,12 +2,13 @@ import * as THREE from "three";
 import { box, cyl, merge } from "./geo";
 import { faceTex } from "./textures";
 import type { City, PeopleSpot } from "./city";
+import { districtAt } from "./roads";
 
 type Mode = "walk" | "stand" | "sit" | "flee" | "approach" | "point";
 
 export interface Person {
   x: number; z: number; y: number; yaw: number; phase: number; speed: number;
-  mode: Mode; base: Mode; role: "civ" | "cop" | "worker"; scale: number; seed: number;
+  mode: Mode; base: Mode; role: "civ" | "cop" | "worker"; scale: number; seed: number; baseSpeed: number;
   spot: PeopleSpot | null; s: number; dir: number; tx: number; tz: number; timer: number;
   fx: number; fz: number; active: boolean;
   skin: THREE.Color; shirt: THREE.Color; pants: THREE.Color; hair: THREE.Color; shoe: THREE.Color;
@@ -64,6 +65,9 @@ export class People {
   private ts = new THREE.Vector3();
   private fwd = new THREE.Vector3();
   private time = 0;
+  private night = 0;
+  private activity = 0.5;
+  private ambience = false;
 
   constructor(city: City, parent: THREE.Object3D) {
     this.buildPeopleMeshes(parent);
@@ -95,7 +99,7 @@ export class People {
     const female = Math.random() < 0.46;
     const p: Person = {
       x: spot?.x ?? 0, z: spot?.z ?? 0, y: 0.15, yaw: spot?.yaw ?? 0, phase: Math.random() * 6,
-      speed: 0, mode: "stand", base: "stand", role, scale: (female ? 0.93 : 1) * (0.95 + Math.random() * 0.1),
+      speed: 0, baseSpeed: cop ? 1.2 : 1.35, mode: "stand", base: "stand", role, scale: (female ? 0.93 : 1) * (0.95 + Math.random() * 0.1),
       seed: Math.random() * 100, spot, s: Math.random() * 1000, dir: Math.random() < 0.5 ? 1 : -1,
       tx: 0, tz: 0, timer: Math.random() * 3, fx: 0, fz: 0, active: true,
       skin: new THREE.Color(pick(SKIN)),
@@ -111,6 +115,7 @@ export class People {
     if (spot) {
       p.base = p.mode = spot.kind === "loop" || spot.kind === "wander" ? "walk" : spot.kind;
       p.speed = spot.role === "cop" ? 1.2 : 1.05 + Math.random() * 0.6;
+      p.baseSpeed = p.speed;
       if (spot.kind === "loop") this.loopPoint(p, p);
       if (spot.kind === "wander") {
         p.x = spot.x + (Math.random() - 0.5) * spot.w;
@@ -227,7 +232,51 @@ export class People {
   }
   reset() {
     this.releasePool();
-    for (const p of this.people) if (p.spot) p.mode = p.base;
+    for (const p of this.people) if (p.spot) {
+      p.mode = p.base;
+      p.speed = p.baseSpeed;
+    }
+  }
+
+  /** Recent driving activity and time of day change the civilian crowd, never officers. */
+  setAmbience(night: number, activity: number, enabled = true) {
+    this.night = Math.max(0, Math.min(1, night));
+    this.activity = Math.max(0, Math.min(1, activity));
+    this.ambience = enabled;
+  }
+
+  /** Only civilians not hidden by the ambience layer are traffic obstacles. */
+  pedestrians() {
+    return this.people.filter((p) => p.active && this.crowdVisible(p));
+  }
+
+  /** Nearby civilians react to a horn, near miss or impact. */
+  alert(x: number, z: number, radius = 40) {
+    for (const p of this.people) {
+      if (!p.active || !p.spot || p.role === "cop") continue;
+      const dx = p.x - x, dz = p.z - z, d = Math.hypot(dx, dz);
+      if (d > radius) continue;
+      const a = d > 0.01 ? Math.atan2(dx, dz) : Math.random() * Math.PI * 2;
+      p.mode = "flee";
+      p.fx = Math.sin(a); p.fz = Math.cos(a);
+      p.timer = 1.2 + Math.random() * 1.8;
+    }
+  }
+
+  private crowdSpeed(p: Person) {
+    if (!this.ambience || p.role !== "civ") return p.speed;
+    const district = districtAt(p.x, p.z);
+    const quiet = district === "residential" || district === "coast" || district === "mountain";
+    const busy = district === "downtown" || district === "commercial";
+    const time = quiet ? 1 - this.night * 0.42 : busy ? 1 + this.night * 0.16 : 1;
+    return p.baseSpeed * time * (0.78 + this.activity * 0.42);
+  }
+
+  private crowdVisible(p: Person) {
+    if (!this.ambience || p.role !== "civ" || this.night <= 0) return true;
+    const district = districtAt(p.x, p.z);
+    const quiet = district === "residential" || district === "coast" || district === "mountain";
+    return !quiet || p.seed % 1 >= this.night * 0.55;
   }
 
   // ------------------------------------------------------------------ behaviour
@@ -279,9 +328,10 @@ export class People {
         break;
       case "walk": {
         const spot = p.spot!;
+        const walkSpeed = this.crowdSpeed(p);
         let gx = 0, gz = 0;
         if (spot.kind === "loop") {
-          p.s += p.speed * p.dir * dt;
+          p.s += walkSpeed * p.dir * dt;
           const t = { x: 0, z: 0 };
           this.loopPoint(p, t);
           gx = t.x;
@@ -302,7 +352,7 @@ export class People {
         const dx = gx - p.x, dz = gz - p.z;
         const d = Math.hypot(dx, dz);
         if (d > 0.02) {
-          const step = Math.min(d, p.speed * (d > 1 ? 1.5 : 1.02) * dt);
+          const step = Math.min(d, walkSpeed * (d > 1 ? 1.5 : 1.02) * dt);
           p.x += (dx / d) * step;
           p.z += (dz / d) * step;
           this.turn(p, Math.atan2(dx, dz), dt * 7);
@@ -548,7 +598,7 @@ export class People {
       const dx = p.x - focus.x, dz = p.z - focus.z;
       if (dx * dx + dz * dz > 190 * 190) continue;
       this.behave(p, dt, threats);
-      if (n >= MAX_PEOPLE || !visible(p.x, p.z)) continue;
+      if (!this.crowdVisible(p) || n >= MAX_PEOPLE || !visible(p.x, p.z)) continue;
       let ground = city.ground(p.x, p.z).y;
       if (p.mode === "sit") ground = 0.17;
       p.y += (ground - p.y) * Math.min(1, dt * 14);

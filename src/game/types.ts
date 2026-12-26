@@ -2,6 +2,7 @@ export type TimeOfDay = "day" | "golden" | "night" | "cycle";
 export type Weather = "clear" | "rain" | "fog" | "dynamic";
 export type Quality = "low" | "medium" | "high";
 import type { Guidance } from "./nav";
+import type { District } from "./roads";
 
 export type Mode = "pursuit" | "checkpoint" | "freeroam" | "mission" | "race";
 export type Difficulty = "rookie" | "pro" | "legend";
@@ -21,6 +22,19 @@ export interface MissionHud { brief: string; kind: string; title: string; icon: 
 export interface MissionResult {
   id: string; name: string; kind: string; won: boolean; detail: string; cash: number; time: number; best: number | null; newBest: boolean; first: boolean;
   reputation?: number; position?: number; rivalDefeated?: string[]; unlockedCar?: CarId; milestones?: string[];
+}
+
+/** Free-roam opportunities use the same road, vehicle, police and reward systems as career events. */
+export type WorldEventKind = "drop" | "racer" | "courier" | "race" | "sprint" | "camera" | "drift" | "timetrial" | "highway" | "rival" | "police";
+export interface WorldOpportunity {
+  id: string; kind: WorldEventKind; name: string; district: District; brief: string; icon: string;
+  x: number; z: number; start: { x: number; z: number; yaw: number }; finish: { x: number; z: number; name: string };
+  reward: number; reputation: number; difficulty: 1 | 2 | 3 | 4 | 5; expires: number;
+  rivalId?: string; target?: number; timeLimit?: number; minKmh?: number; zoneId?: string; cameraId?: string;
+}
+export interface WorldMapEvent extends WorldOpportunity { distance: number; active: boolean; rewardFactor: number }
+export interface WorldPrompt {
+  id: string; name: string; kind: string; icon: string; brief: string; reward: number; rewardFactor: number; difficulty: number;
 }
 
 export interface CarSpec {
@@ -172,7 +186,13 @@ export interface HudState {
   mission: MissionHud | null;
   race: RaceHud | null;
   prompt: { id: string; name: string; kind: string; icon: string; brief: string } | null;
+  worldPrompt: WorldPrompt | null;
   district: string;
+  /** Recent player activity and the current district's relative bustle, 0..1. */
+  worldActivity: number;
+  districtActivity: number;
+  /** Dynamic opportunities and their map are local free-roam content only. */
+  worldMapAvailable: boolean;
 }
 
 export interface RunStats {

@@ -10,6 +10,7 @@ import { Net, type StartInfo } from "./net/net";
 import { RaceSession, type RaceInfo } from "./net/race";
 import { Menu, type Page, type StartOpts } from "./ui/Menu";
 import { Hud } from "./ui/Hud";
+import { WorldMap } from "./ui/WorldMap";
 import { RaceResults } from "./ui/Race";
 import { Loading, Pause, Results, Splash, Toasts } from "./ui/Screens";
 
@@ -45,6 +46,7 @@ export default function App() {
   const [page, setPage] = useState<Page>("home");
   const [preview, setPreview] = useState<CarId | null>(null);
   const [paused, setPaused] = useState(false);
+  const [worldMapOpen, setWorldMapOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [hud, setHud] = useState<HudState | null>(null);
   const [stats, setStats] = useState<RunStats | null>(null);
@@ -150,10 +152,23 @@ export default function App() {
     game?.setPaused(p, crew.online);
   }, [game, crew]);
 
+  const openWorldMap = useCallback(() => {
+    if (!game || crew.online || paused || !game.canOpenWorldMap()) return;
+    setWorldMapOpen(true);
+    game.setPaused(true);
+  }, [game, crew, paused]);
+  const closeWorldMap = useCallback(() => {
+    setWorldMapOpen(false);
+    if (!paused) game?.setPaused(false);
+  }, [game, paused]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || screen !== "game" || !game) return;
-      if (game.photo) game.togglePhoto();
+      if (worldMapOpen) {
+        e.preventDefault();
+        closeWorldMap();
+      } else if (game.photo) game.togglePhoto();
       else pause(!paused);
     };
     const onHide = () => {
@@ -165,7 +180,7 @@ export default function App() {
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onHide);
     };
-  }, [game, screen, paused, pause]);
+  }, [game, screen, paused, pause, worldMapOpen, closeWorldMap]);
 
   // unlock audio on the first tap and give every button a click sound
   useEffect(() => {
@@ -185,6 +200,7 @@ export default function App() {
     if (!game) return;
     (document.activeElement as HTMLElement | null)?.blur();
     setPaused(false);
+    setWorldMapOpen(false);
     game.setPaused(false);
     const info = o.info;
     const ov: Partial<Settings> = info ? { mode: info.mode, difficulty: info.difficulty, timeOfDay: info.timeOfDay, weather: info.weather } : o.mission ? { mode: "mission" } : o.mode ? { mode: o.mode } : {};
@@ -211,6 +227,7 @@ export default function App() {
     }
     (document.activeElement as HTMLElement | null)?.blur();
     setPaused(false);
+    setWorldMapOpen(false);
     game.setPaused(false);
     override.current = { mode: "race" };
     bestAtStart.current = progress.data.best;
@@ -233,6 +250,7 @@ export default function App() {
   };
 
   const toMenu = (to?: Page) => {
+    setWorldMapOpen(false);
     const racing = override.current?.mode === "race";
     if (racing) session.quit();
     const banked = racing ? null : game?.bankRun();
@@ -295,7 +313,8 @@ export default function App() {
           onMute={() => { game.toggleMute(); setMuted((m) => !m); }}
         />
       )}
-      {game && screen === "game" && hud && <Hud hud={hud} game={game} onPause={() => pause(true)} />}
+      {game && screen === "game" && hud && <Hud hud={hud} game={game} onPause={() => pause(true)} onWorldMap={openWorldMap} />}
+      {game && screen === "game" && worldMapOpen && <WorldMap game={game} onClose={closeWorldMap} />}
       {game && screen === "game" && paused && (
         <Pause settings={settings} onChange={setSettings} online={crew.online} onResume={() => pause(false)} onRestart={() => start(lastStart.current)} onMenu={() => toMenu()} />
       )}

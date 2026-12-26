@@ -247,7 +247,7 @@ function TouchPad({ game }: { game: Game }) {
 }
 
 // ------------------------------------------------------------------ main HUD
-export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause: () => void }) {
+export function Hud({ hud, game, onPause, onWorldMap }: { hud: HudState; game: Game; onPause: () => void; onWorldMap: () => void }) {
   const [touch] = useState(() => window.matchMedia("(pointer: coarse)").matches);
   const mapRef = useCallback((c: HTMLCanvasElement | null) => game.setMinimap(c), [game]);
   useEffect(() => () => game.setMinimap(null), [game]);
@@ -378,7 +378,12 @@ export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause
             <canvas ref={mapRef} width={300} height={300} className="h-[116px] w-[116px] rounded-full border-[3px] border-white/25 shadow-2xl ring-4 ring-black/25 sm:h-[190px] sm:w-[190px]" />
             <p className="chip mt-2 rounded-full px-3 py-1 font-display text-xs font-semibold tracking-wide">{hud.highway && <span className="mr-1.5 rounded bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">HIGHWAY</span>}{hud.street}</p>
             <p className="mt-1 hidden text-[10px] font-bold uppercase tracking-[0.3em] text-white/70 sm:block" style={{ textShadow: "0 1px 6px #000" }}>{hud.district}</p>
+            {hud.worldMapAvailable && <div className="chip mt-1 hidden w-[190px] rounded-full px-3 py-1 sm:block" title={`City life ${Math.round(hud.districtActivity * 100)}%`}>
+              <div className="flex items-center gap-2 text-[9px] font-bold tracking-[0.18em] text-white/55"><span>CITY LIFE</span><span className="ml-auto">{Math.round(hud.districtActivity * 100)}%</span></div>
+              <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/50"><div className="h-full bg-gradient-to-r from-cyan-300 to-emerald-300" style={{ width: `${hud.districtActivity * 100}%` }} /></div>
+            </div>}
             <div className="pointer-events-auto mt-2 flex gap-1.5">
+              {hud.worldMapAvailable && <button aria-label="World map" title="World map" className={icon} onClick={onWorldMap}>🗺</button>}
               <button aria-label="Pause" className={icon} onClick={onPause}>⏸</button>
               <button aria-label="Camera" className={icon} onClick={() => game.cycleCamera()}>🎥</button>
               <button aria-label="Photo mode" className={`${icon} hidden sm:flex`} onClick={() => game.togglePhoto()}>📷</button>
@@ -434,6 +439,17 @@ export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause
             <p className="font-display text-xl font-bold italic">{hud.prompt.name}</p>
             <p className="text-xs text-white/70">{hud.prompt.brief}</p>
             <p className="mt-1.5 font-display text-sm font-bold text-amber-300">PRESS ENTER OR TAP TO START</p>
+          </button>
+        </div>
+      )}
+
+      {hud.worldMapAvailable && hud.worldPrompt && !hud.prompt && !ending && (
+        <div className="absolute inset-x-0 top-[54%] flex justify-center px-4">
+          <button onClick={() => game.startWorldEvent(hud.worldPrompt!.id)} className="rise chip pointer-events-auto max-w-md rounded-2xl px-5 py-3 text-center" style={{ borderColor: "#35d4ff" }}>
+            <p className="text-[10px] font-bold tracking-[0.3em] text-cyan-200">{hud.worldPrompt.icon} {hud.worldPrompt.kind.toUpperCase()} • {hud.worldPrompt.difficulty}★</p>
+            <p className="font-display text-xl font-bold italic">{hud.worldPrompt.name}</p>
+            <p className="text-xs text-white/70">{hud.worldPrompt.brief}</p>
+            <p className="mt-1.5 font-display text-sm font-bold text-amber-300">{money(Math.round(hud.worldPrompt.reward * hud.worldPrompt.rewardFactor))} • {hud.worldPrompt.rewardFactor < 1 ? `${hud.worldPrompt.rewardFactor === 0 ? "PRACTICE REPLAY" : `${Math.round(hud.worldPrompt.rewardFactor * 100)}% REPLAY REWARD`} • ` : ""}PRESS ENTER OR TAP TO START</p>
           </button>
         </div>
       )}
