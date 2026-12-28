@@ -6,8 +6,8 @@ import type { RunStats, Settings } from "../game/types";
 import { MAX_RACERS, SLOT_COLORS, type Net } from "../net/net";
 import { raceTime, type RaceSession, type Standing } from "../net/race";
 import { money } from "./shared";
+import { PAINTS, appearanceFromSettings, withAppearance } from "../game/garage";
 
-const PAINTS = ["#c3102f", "#ff5a1f", "#f0a400", "#1e9e5a", "#0b6fe0", "#7a3fd1", "#e9edf3", "#15171c", "#ff4fa3", "#12b8b0"];
 const Label = ({ children }: { children: React.ReactNode }) => (
   <p className="mb-2 mt-5 font-display text-[11px] font-semibold uppercase tracking-[0.28em] text-teal-300/90">{children}</p>
 );
@@ -42,7 +42,7 @@ export function RacePanel({ net, session, progress, settings, onChange }: PanelP
   const [copied, setCopied] = useState(false);
   const [msg, setMsg] = useState("");
   const name = progress.data.name;
-  const profile = { name: name.trim() || "Driver", carId: settings.carId, color: settings.color };
+  const profile = { name: name.trim() || "Driver", carId: settings.carId, color: settings.color, appearance: appearanceFromSettings(settings) };
   const copy = async () => {
     const link = `${window.location.origin}${window.location.pathname}#join=${net.code}`;
     try {
@@ -179,7 +179,7 @@ export function RacePanel({ net, session, progress, settings, onChange }: PanelP
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
         {PAINTS.map((c) => (
-          <button key={c} aria-label={`Paint ${c}`} onClick={() => onChange({ ...settings, color: c })}
+          <button key={c} aria-label={`Paint ${c}`} onClick={() => onChange(withAppearance(settings, { color: c }))}
             className={`h-7 w-7 rounded-full border border-white/20 ${settings.color === c ? "ring-2 ring-amber-300 ring-offset-2 ring-offset-slate-900" : ""}`} style={{ background: c }} />
         ))}
       </div>

@@ -5,7 +5,7 @@ import { City, MAP, lineAt } from "./city";
 import { CARS, CarFactory } from "./vehicles";
 import { People, type Threat } from "./people";
 import { Wildlife } from "./life";
-import { Particles, SkidMarks } from "./effects";
+import { Particles, SkidMarks, SpeedLines } from "./effects";
 import { Traffic } from "./traffic";
 import { Police } from "./police";
 import { Player, type DriveEvents } from "./player";
@@ -19,19 +19,26 @@ import { glowTex, rng } from "./textures";
 import { RemoteCars } from "./crew";
 import { merge } from "./geo";
 import { Navigator } from "./nav";
-import { Director } from "./director";
-import { KIND_ICON, KIND_LABEL, MISSIONS } from "./missions";
+import { Director, normalizeCircuitSummary } from "./director";
+import { KIND_ICON, KIND_LABEL, MISSIONS, type Mission } from "./missions";
 import { DISTRICT_NAMES, districtAt, type District } from "./roads";
+import { careerMeta, rivalProfile, syncCareerProgress } from "./career";
+import { championshipById } from "./championships";
 import type { Notice, Progress } from "./progress";
+import type { RaceSummary } from "./types";
 import { DRIFT_ZONES, JUMP_TIERS, MEDAL_NAME, PART_SPOTS, TRAPS, TRAP_TIERS, ZONE_TIERS, challengeList, medalFor } from "./activities";
 import { CALLS, SLOT_COLORS, type Net, type NetState } from "../net/net";
-import type { RaceHud, ActivityHud, GamePhase, HudState, Input, Popup, RadioLine, RunResult, RunStats, Settings, Toast, Tone } from "./types";
+import type { RaceHud, ActivityHud, GamePhase, HudState, Input, Popup, RadioLine, RunResult, RunStats, Settings, Toast, Tone, WorldEventKind, WorldMapEvent } from "./types";
+import { applyMaterialQuality, disposeObjectTree } from "./resources";
+import { Showroom } from "./showroom";
+import { appearanceFromSettings, normalizeUpgrades } from "./garage";
 
 type PickupKind = "nitro" | "repair" | "cash";
 interface Pickup { kind: PickupKind; group: THREE.Group; x: number; z: number; alive: boolean }
 
 const NO_INPUT: Input = { throttle: false, brake: false, left: false, right: false, nitro: false, handbrake: false };
 const PICKUP_COLOR: Record<PickupKind, number> = { nitro: 0x19c8ff, repair: 0x2ee66b, cash: 0xffc52e };
+const WORLD_COLORS: Record<WorldEventKind, string> = { race: "#ffcc33", sprint: "#ff9f43", camera: "#35d4ff", drift: "#ff8a2a", timetrial: "#b06bff", highway: "#ffd34d", rival: "#ff3b6b", police: "#ff4257", drop: "#ffc83a", racer: "#ffb020", courier: "#ff3b3b" };
 const PAINTS = [0xc3102f, 0x0b6fe0, 0xf0a400, 0x1e9e5a, 0x7a3fd1, 0xe9edf3, 0x15171c, 0xff5a1f];
 /** fog colour, how strongly it applies, and visibility range multiplier per district */
 const DISTRICT_AIR: Record<District, [number, number, number]> = {
@@ -53,7 +60,7 @@ const keyName = (e: KeyboardEvent) => {
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const freshRun = () => ({
   score: 0, cash: 0, time: 0, distance: 0, takedowns: 0, nearMisses: 0, maxSpeed: 0,
-  drift: 0, smashed: 0, escapes: 0, topStars: 0, banked: 0, committed: false,
+  drift: 0, smashed: 0, escapes: 0, topStars: 0, banked: 0, committed: false, bonusXp: 0, bonusReputation: 0, position: 1,
 });
 
 export class Game {
@@ -80,9 +87,19 @@ export class Game {
   private wildlife: Wildlife;
   private particles: Particles;
   private skids: SkidMarks;
+  private speedLines: SpeedLines;
   private traffic: Traffic;
   private police: Police;
   private player: Player;
+  private showroom: Showroom;
+  private showroomActive = false;
+  private showroomOrbit = 0.65;
+  private showroomOrbitTarget = 0.65;
+  private showroomZoom = 8.8;
+  private showroomZoomTarget = 8.8;
+  private showroomPitch = 0.28;
+  private showroomPitchTarget = 0.28;
+  private showroomDrag: { x: number; y: number } | null = null;
   private audio = new AudioManager();
   private post: PostFX | null = null;
 
@@ -93,6 +110,13 @@ export class Game {
   private camMode = 0;
   private camYaw = 0;
   private camShake = 0;
+  private camHeightSmooth = 2.55;
+  private camDistSmooth = 6.8;
+  private driftCamBlend = 0;
+  private camSlip = 0;
+  private focusVec = new THREE.Vector3();
+  private focusTargetVec = new THREE.Vector3();
+  private camFocusValid = false;
   private orbit = 2.5;
   private photoCam = { yaw: 2.4, pitch: 0.2, dist: 8 };
   private pixelRatio = 1;
@@ -126,6 +150,8 @@ export class Game {
   private hit: Hit = { nx: 0, nz: 0, pen: 0 };
   private dmgFlash = 0;
   private threats: Threat[] = [];
+  private threatPool: Threat[] = [];
+  private worldFocus = new THREE.Vector3();
   private combo = 0;
   private comboT = 0;
   private crew: Net | null = null;
@@ -138,6 +164,10 @@ export class Game {
   private race: {
     track: Track; laps: number; goAt: number; tracker: Tracker; side: Trackside; go: number; wrongT: number; finished: boolean; gate: number; resetCd: number;
     map: { d: string; ox: number; oz: number; k: number; w: number; h: number };
+    careerEvent: Mission | null; careerDoneAt: number;
+    championship: { id: string; round: number } | null;
+    playerFinished: boolean; playerFinish: number; finishDeadline: number; finalized: boolean;
+    lapSeen: number; overtakesSeen: number;
   } | null = null;
   private zoneMeshes: THREE.Object3D[] = [];
   private lastGear = 1;
@@ -159,12 +189,14 @@ export class Game {
   private driftReported = 0;
   private pursuitPeak = 0;
   private discT = 0;
+  private worldActivity = 0;
 
   constructor(container: HTMLElement, images: Images, settings: Settings, progress: Progress) {
     this.progress = progress;
     progress.onNotify = (n) => this.notify(n);
     this.container = container;
     this.settings = settings;
+    // Medium/High use FXAA in the composer; a Low-start renderer can use direct MSAA.
     this.renderer = new THREE.WebGLRenderer({ antialias: settings.quality === "low", powerPreference: "high-performance" });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -179,6 +211,8 @@ export class Game {
     this.wildlife = new Wildlife(this.city.pigeonSpots, this.scene);
     this.particles = new Particles(this.scene);
     this.skids = new SkidMarks(this.scene);
+    this.scene.add(this.camera);
+    this.speedLines = new SpeedLines(this.camera);
     this.traffic = new Traffic(this.factory, this.city, this.scene);
     this.police = new Police(this.factory, this.city, this.people, this.particles, this.scene, {
       radio: (who, text) => this.say(who, text),
@@ -189,6 +223,7 @@ export class Game {
     });
     this.player = new Player(this.scene);
     this.remotes = new RemoteCars(this.scene, this.factory, (x, z) => this.city.ground(x, z).y);
+    this.showroom = new Showroom(this.renderer);
     this.people.onBark = (d) => this.audio.bark(d);
     this.traffic.onHonk = () => this.audio.horn(0.045);
     this.wildlife.onFlush = () => this.audio.flutter();
@@ -205,6 +240,10 @@ export class Game {
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("blur", this.onBlur);
     window.addEventListener("resize", this.resize);
+    window.addEventListener("pointerdown", this.onShowroomPointerDown);
+    window.addEventListener("wheel", this.onShowroomWheel, { passive: false });
+    window.addEventListener("pointermove", this.onShowroomPointerMove);
+    window.addEventListener("pointerup", this.onShowroomPointerUp);
     this.loop();
   }
 
@@ -277,13 +316,20 @@ export class Game {
       city: this.city, factory: this.factory, scene: this.scene, player: this.player, police: this.police, traffic: this.traffic,
       particles: this.particles, progress: this.progress,
       popup: (a, b, tone, big) => this.popup(a, b, tone, big),
+      reward: (title, sub) => this.reward(title, sub),
       say: (who, text) => this.say(who, text),
       award: (score, cash) => this.award(score, cash),
       chime: () => this.audio.pickup(),
       impact: (speed) => { this.audio.crash(speed / 40); this.camShake = Math.min(1.2, this.camShake + speed * 0.02); },
       finishMission: () => this.finish("mission"),
       takedowns: () => this.run.takedowns,
+      score: () => this.run.score,
+      driftScore: () => this.zone.score,
+      speedTrap: (id, kmh) => this.director.speedTrap(id, kmh),
+      wet: () => this.atmos.wet,
+      multiplayer: () => !!this.crew?.online,
     });
+    this.director.setRaceSettings(this.settings.raceDifficulty ?? "normal", this.settings.raceAssist ?? true);
     this.police.planned = (distance) => {
       const n = this.nav;
       if (n.route.length < 2 || n.progress + distance > n.total) return null;
@@ -349,6 +395,114 @@ export class Game {
   missionSpot(id: string) {
     return this.director.spot(id);
   }
+
+  canOpenWorldMap() {
+    return this.localFreeRoam();
+  }
+
+  /** Start a nearby free-roam offer without resetting the player's open-world run. */
+  startWorldEvent(id: string): boolean {
+    if (!this.localFreeRoam() || this.director.mission || this.director.event || this.phase !== "playing") return false;
+    const offer = this.director.worldMapEvents().find((e) => e.id === id && !e.active);
+    if (!offer) return false;
+    const d = Math.hypot(this.player.x - offer.start.x, this.player.z - offer.start.z);
+    if (d > 14 || this.player.speed > 6) {
+      this.director.navigateWorld(id);
+      this.popup("GPS SET", `${offer.name} • ${Math.round(d)} m`, "cyan");
+      return false;
+    }
+    const started = this.director.beginWorldEvent(id);
+    if (!started) {
+      this.popup("EVENT UNAVAILABLE", "cooldown or police activity", "white");
+      return false;
+    }
+    const start = started.start;
+    // Move to the grid without the full-run reset: damage, tyres and nitro are
+    // part of the open-world run and must survive entering a local opportunity.
+    this.player.x = start.x;
+    this.player.z = start.z;
+    this.player.yaw = start.yaw;
+    this.player.y = this.city.ground(start.x, start.z).y;
+    this.player.resetMotion();
+    this.traffic.resetAll(start.x, start.z);
+    this.clearAround(start.x + Math.sin(start.yaw) * 18, start.z + Math.cos(start.yaw) * 18, 45);
+    this.nav.clear();
+    this.camYaw = start.yaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
+    this.phase = "countdown";
+    this.countdown = 2.6;
+    this.lastCount = 0;
+    this.noteActivity(3);
+    return true;
+  }
+
+  navigateWorldEvent(id: string) {
+    if (this.localFreeRoam()) this.director.navigateWorld(id);
+  }
+  worldMapEvents(): WorldMapEvent[] {
+    return this.director.worldMapEvents();
+  }
+  debugOffer(kind: WorldEventKind = "race") {
+    return this.director.offerEvent(kind, true)?.id ?? null;
+  }
+
+  private mapTransform(c: HTMLCanvasElement) {
+    const k = Math.min(c.width / (MAP.maxX - MAP.minX), c.height / (MAP.maxZ - MAP.minZ));
+    return { k, ox: (c.width - (MAP.maxX - MAP.minX) * k) / 2, oy: (c.height - (MAP.maxZ - MAP.minZ) * k) / 2,
+      x: (x: number) => (c.width - (MAP.maxX - MAP.minX) * k) / 2 + (x - MAP.minX) * k,
+      z: (z: number) => (c.height - (MAP.maxZ - MAP.minZ) * k) / 2 + (z - MAP.minZ) * k };
+  }
+
+  /** Draw the full world map with the same RoadNet image and live opportunity markers. */
+  drawWorldMap(c: HTMLCanvasElement) {
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    const t = this.mapTransform(c), p = this.player;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = "#101a18";
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(this.city.map, t.ox, t.oy, (MAP.maxX - MAP.minX) * t.k, (MAP.maxZ - MAP.minZ) * t.k);
+    const dot = (x: number, z: number, r: number, color: string) => {
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(t.x(x), t.z(z), r, 0, Math.PI * 2); ctx.fill();
+    };
+    for (const e of this.director.worldMapEvents()) {
+      const color = WORLD_COLORS[e.kind];
+      if (e.active) {
+        dot(e.x, e.z, 10, color);
+        continue;
+      }
+      dot(e.start.x, e.start.z, 6, color);
+    }
+    for (const r of this.director.rivals) dot(r.x, r.z, 5, "#ff3b6b");
+    if (this.director.event?.car && !this.director.rivals.length) dot(this.director.event.car.x, this.director.event.car.z, 5, "#ffb020");
+    for (const cop of [...this.police.cops, ...this.police.blockers]) {
+      if (!cop.active) continue;
+      const near = Math.hypot(cop.x - p.x, cop.z - p.z) < 220;
+      if (this.police.stars > 0 || near) dot(cop.x, cop.z, cop.down ? 3 : 4, cop.down ? "#666666" : cop.chasing ? "#ff2d45" : "#8fb6ff");
+    }
+    if (this.nav.route.length > 1) {
+      ctx.strokeStyle = "#20e0ff"; ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.beginPath();
+      this.nav.route.forEach((q, i) => i ? ctx.lineTo(t.x(q.x), t.z(q.z)) : ctx.moveTo(t.x(q.x), t.z(q.z)));
+      ctx.stroke();
+    }
+    dot(p.x, p.z, 6, "#ffffff");
+    dot(p.x, p.z, 3, "#20e0ff");
+  }
+
+  worldMapPick(c: HTMLCanvasElement, clientX: number, clientY: number): string | null {
+    const rect = c.getBoundingClientRect(), t = this.mapTransform(c);
+    const x = (clientX - rect.left) * (c.width / Math.max(1, rect.width)), y = (clientY - rect.top) * (c.height / Math.max(1, rect.height));
+    let best: { id: string; d: number } | null = null;
+    for (const e of this.director.worldMapEvents()) {
+      const ex = t.x(e.active ? e.x : e.start.x), ez = t.z(e.active ? e.z : e.start.z);
+      const d = Math.hypot(x - ex, y - ez);
+      if (d < 18 && (!best || d < best.d)) best = { id: e.id, d };
+    }
+    return best?.id ?? null;
+  }
+
   /** Re-reads saved progress (collected parts) after loading or resetting a save. */
   refreshWorld() {
     for (const p of this.parts) {
@@ -357,31 +511,101 @@ export class Game {
     }
   }
 
+  /** Enter the studio without creating another renderer or vehicle factory. */
+  setShowroom(active: boolean) {
+    if (this.showroomActive === active) return;
+    this.showroomActive = active;
+    this.keys.clear();
+    this.touch = { ...NO_INPUT };
+    this.showroomDrag = null;
+    if (active && this.player.model) {
+      this.showroom.attach(this.player.model);
+      this.showroomOrbitTarget = this.showroomOrbit = 0.65;
+      this.showroomZoomTarget = this.showroomZoom = 8.8;
+      this.showroomPitchTarget = this.showroomPitch = 0.28;
+    } else if (!active) {
+      this.showroom.detach(this.player.model, this.scene);
+      this.player.syncModel();
+      this.camFocusValid = false;
+      this.camYaw = this.player.yaw;
+      this.camDistSmooth = 6.8;
+      this.camHeightSmooth = 2.55;
+    }
+  }
+
+  private onShowroomPointerDown = (e: PointerEvent) => {
+    if (!this.showroomActive) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.("aside, button, input, textarea, select, a, [role='button']")) return;
+    this.showroomDrag = { x: e.clientX, y: e.clientY };
+    e.preventDefault();
+  };
+  private onShowroomPointerMove = (e: PointerEvent) => {
+    if (!this.showroomActive || !this.showroomDrag) return;
+    const dx = e.clientX - this.showroomDrag.x, dy = e.clientY - this.showroomDrag.y;
+    this.showroomDrag = { x: e.clientX, y: e.clientY };
+    this.showroomOrbitTarget -= dx * 0.008;
+    this.showroomPitchTarget = clamp(this.showroomPitchTarget + dy * 0.005, 0.08, 0.85);
+  };
+  private onShowroomPointerUp = () => { this.showroomDrag = null; };
+  private onShowroomWheel = (e: WheelEvent) => {
+    if (!this.showroomActive) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.("aside, button, input, textarea, select, a, [role='button']")) return;
+    e.preventDefault();
+    this.showroomZoomTarget = clamp(this.showroomZoomTarget + Math.sign(e.deltaY) * 0.65, 4.8, 12);
+  };
+
+  private updateShowroom(raw: number) {
+    if (!this.showroomDrag) this.showroomOrbitTarget += raw * 0.075;
+    const ease = 1 - Math.exp(-raw * 10);
+    this.showroomOrbit += (this.showroomOrbitTarget - this.showroomOrbit) * ease;
+    this.showroomZoom += (this.showroomZoomTarget - this.showroomZoom) * ease;
+    this.showroomPitch += (this.showroomPitchTarget - this.showroomPitch) * ease;
+    const radius = this.showroomZoom, flat = Math.cos(this.showroomPitch) * radius;
+    this.camera.position.set(Math.sin(this.showroomOrbit) * flat, 1.0 + Math.sin(this.showroomPitch) * radius, Math.cos(this.showroomOrbit) * flat);
+    const shift = this.camera.aspect > 1.15 ? 1.8 : 0;
+    this.camera.lookAt(-Math.cos(this.showroomOrbit) * shift, 0.82, Math.sin(this.showroomOrbit) * shift);
+    this.camera.fov += (42 - this.camera.fov) * (1 - Math.exp(-raw * 6));
+    this.camera.updateProjectionMatrix();
+    this.showroom.update(raw);
+  }
+
   applySettings(s: Settings, force = false) {
     const prev = this.settings;
-    this.settings = { ...s, upgrades: { ...s.upgrades } };
+    const upgrades = normalizeUpgrades(s.upgrades);
+    const appearanceChanged = JSON.stringify(appearanceFromSettings(prev)) !== JSON.stringify(appearanceFromSettings(s));
+    this.settings = { ...s, upgrades };
     this.audio.setVolumes(s.master, s.music, s.sfx);
-    this.traffic.view = s.quality === "high" ? 250 : s.quality === "medium" ? 180 : 120;
+    this.traffic.view = s.quality === "ultra" ? 320 : s.quality === "high" ? 250 : s.quality === "medium" ? 180 : 120;
+    this.traffic.setQuality(s.quality);
     if (force || prev.quality !== s.quality) this.applyQuality();
     if (force || prev.timeOfDay !== s.timeOfDay || prev.weather !== s.weather) this.applyEnvironment();
-    if (force || prev.carId !== s.carId || prev.color !== s.color || prev.rim !== s.rim || prev.rimColor !== s.rimColor) this.setCar();
-    else this.player.upgrades = { ...this.player.upgrades, ...s.upgrades };
+    if (force || prev.carId !== s.carId || appearanceChanged) this.setCar();
+    else this.player.upgrades = { ...this.player.upgrades, ...upgrades };
     if (force || prev.traffic !== s.traffic) this.traffic.setDensity(s.traffic, this.player.x, this.player.z);
     this.police.setDifficulty(s.difficulty);
+    this.director?.setRaceSettings(s.raceDifficulty ?? "normal", s.raceAssist ?? true);
   }
 
   private setCar() {
     const s = this.settings;
     const spec = CARS.find((c) => c.id === s.carId) ?? CARS[0];
-    this.player.setCar(this.factory, spec, s.color, s.upgrades, { style: s.rim, color: s.rimColor });
+    this.player.setCar(this.factory, spec, s.color, s.upgrades, { style: s.rim, color: s.rimColor }, appearanceFromSettings(s));
+    if (this.player.model) {
+      applyMaterialQuality(this.player.model.root, s.quality);
+      if (this.showroomActive) this.showroom.attach(this.player.model);
+    }
   }
 
   private applyQuality() {
     const q = this.settings.quality;
+    this.particles.setQuality(q);
+    this.renderer.shadowMap.type = q === "medium" ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     const dpr = window.devicePixelRatio || 1;
-    this.maxPixelRatio = q === "high" ? Math.min(dpr, 1.6) : q === "medium" ? Math.min(dpr, 1.15) : Math.min(dpr, 1) * 0.85;
+    this.maxPixelRatio = q === "ultra" ? Math.min(dpr, 2) : q === "high" ? Math.min(dpr, 1.6) : q === "medium" ? Math.min(dpr, 1.15) : Math.min(dpr, 1) * 0.85;
     this.pixelRatio = this.maxPixelRatio;
-    const shadow = q === "high" ? 2048 : q === "medium" ? 1024 : 0;
+    const shadow = q === "ultra" ? 4096 : q === "high" ? 2048 : q === "medium" ? 1024 : 0;
     this.renderer.shadowMap.enabled = shadow > 0;
     this.atmos.setShadows(shadow);
     for (const l of [...this.lampLights, ...this.sirenLights]) {
@@ -392,13 +616,14 @@ export class Game {
     this.post = null;
     this.resize();
     if (q !== "low") {
-      this.post = new PostFX(this.renderer, this.scene, this.camera, q === "high" ? 4 : 2);
+      this.post = new PostFX(this.renderer, this.scene, this.camera);
+      // Medium keeps the restrained grade and FXAA; bloom is a High/Ultra
+      // decision, not a cosmetic label on an otherwise identical pipeline.
+      this.post.bloom.enabled = q === "high" || q === "ultra";
       this.resize();
     }
-    this.scene.traverse((o) => {
-      const m = (o as THREE.Mesh).material;
-      if (m) (Array.isArray(m) ? m : [m]).forEach((x) => (x.needsUpdate = true));
-    });
+    applyMaterialQuality(this.scene, q);
+    applyMaterialQuality(this.showroom.scene, q);
   }
 
   private applyEnvironment() {
@@ -412,6 +637,9 @@ export class Game {
 
   private pushSky(probe: boolean) {
     this.atmos.set(this.sky.phase, this.sky.rain, this.sky.mist, probe);
+    // WebGLRenderer detects a changed scene environment and refreshes the
+    // affected programs itself. Marking every standard material here would
+    // invalidate the whole scene without changing the reflection result.
     this.sky.probed = probe ? this.sky.phase : this.sky.probed;
     this.city.setNight(this.atmos.night);
     this.city.setWet(this.atmos.wet);
@@ -479,6 +707,7 @@ export class Game {
       this.say("YOU", CALLS[i]);
     }
     if (k === "enter" && this.director.prompt) this.onMission?.(this.director.prompt.id);
+    else if (k === "enter" && this.director.worldPrompt) this.startWorldEvent(this.director.worldPrompt.id);
     if (k === "f") this.bulletTime();
     if (k === "r") this.resetCar();
     if (k === "h") this.horn();
@@ -521,7 +750,8 @@ export class Game {
   }
   horn() {
     this.audio.horn(0.12);
-    this.threats.push({ x: this.player.x, z: this.player.z, vx: Math.sin(this.player.yaw) * 12, vz: Math.cos(this.player.yaw) * 12 });
+    this.addThreat(this.player.x, this.player.z, Math.sin(this.player.yaw) * 12, Math.cos(this.player.yaw) * 12);
+    this.noteActivity(2);
   }
   resetCar() {
     if (this.race) {
@@ -538,10 +768,11 @@ export class Game {
       p.z = at.z + Math.sin(yaw) * 1.9;
       p.yaw = yaw;
     }
-    p.vx = p.vz = p.vy = 0;
     p.y = this.city.ground(p.x, p.z).y;
-    p.airborne = false;
+    p.resetMotion();
     this.camYaw = p.yaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
     this.popup("BACK ON THE ROAD", "", "white");
   }
   /** With a crew online the world keeps running; we only release the controls. */
@@ -574,11 +805,25 @@ export class Game {
     this.audio.start();
   }
 
+  /** Claim a completed title through the existing economy, once per saved season. */
+  claimChampionship(id: string): { cash: number; reputation: number } | null {
+    const reward = this.progress.claimChampionship(id);
+    if (reward && this.director.championshipSummary?.id === id) {
+      this.director.championshipSummary.cash = reward.cash;
+      this.director.championshipSummary.reputation = reward.reputation;
+      this.director.championshipSummary.rewardClaimed = true;
+    }
+    if (reward) this.reward("CHAMPIONSHIP REWARD", `+$${reward.cash.toLocaleString()}  •  +${reward.reputation} rep`);
+    return reward;
+  }
+
   // ------------------------------------------------------------------ run lifecycle
   private resetWorld() {
     this.endRaceScene();
     this.police.reset();
     this.people.reset();
+    this.traffic.setAmbience(0, 0.5, false);
+    this.people.setAmbience(0, 0.5, false);
     this.city.props.reset();
     this.skids.clear();
     this.run = freshRun();
@@ -589,6 +834,7 @@ export class Game {
     this.checkpoints = [];
     this.bustT = this.driftCombo = this.repairCd = this.slowT = this.dmgFlash = this.camShake = 0;
     this.combo = this.comboT = 0;
+    this.worldActivity = 0;
     this.nav.clear();
     this.director.reset();
     this.chevrons.visible = false;
@@ -614,6 +860,7 @@ export class Game {
   }
 
   toMenu() {
+    this.setShowroom(false);
     this.resetWorld();
     this.phase = "menu";
     this.setCar();
@@ -626,9 +873,18 @@ export class Game {
     this.orbit = 2.55;
   }
 
-  startRun(opts: { seed?: number; spawn?: { x: number; z: number; yaw: number }; mission?: string } = {}) {
+  startRun(opts: { seed?: number; spawn?: { x: number; z: number; yaw: number }; mission?: string; navigate?: string } = {}) {
+    this.setShowroom(false);
+    const careerJob = MISSIONS.find((m) => m.id === opts.mission);
+    if (careerJob?.kind === "circuit") {
+      const meta = careerMeta(careerJob);
+      const track = getTracks().get(meta.track ?? "downtown");
+      if (track) this.startRace({ track: track.id, laps: meta.laps ?? 2, slot: 0, goAt: this.clockNow() + 3600, careerEvent: careerJob.id });
+      return;
+    }
     this.audio.start();
     this.resetWorld();
+    if (opts.navigate) this.director.navigate(opts.navigate);
     this.setCar();
     const slot = this.crew?.online ? this.crew.slot : 0;
     let sx = [-1.75, 1.75, -5.25, 5.25][slot % 4], sz = -38 - Math.floor(slot / 4) * 8, syaw = 0;
@@ -651,6 +907,8 @@ export class Game {
     this.countdown = 3.6;
     this.lastCount = 0;
     this.camYaw = syaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
     const mode = this.settings.mode;
     if (mode === "pursuit" && !opts.spawn) {
       this.police.activate(this.police.cops[0], -1.9, -60, 0, true);
@@ -691,12 +949,8 @@ export class Game {
     this.photo = false;
     this.keys.clear();
     this.marker.visible = this.arrow.visible = false;
-    const r = this.run;
-    if (result === "finished" || result === "timeout") {
-      r.score += Math.round(this.police.bounty);
-      r.cash += Math.round(this.police.bounty);
-      r.banked += this.police.bounty;
-    }
+    // Police bounties are paid only by completeEscape() -> onEvaded(). Finishing or
+    // timing out a run with an active pursuit must not manufacture an escape reward.
     const stats = this.buildStats(result);
     this.commit(stats);
     this.onResult?.(stats);
@@ -708,15 +962,27 @@ export class Game {
       result, levelUp: null, score: Math.round(r.score), cash: Math.round(r.cash), rep: 0, time: r.time, distance: Math.round(r.distance),
       takedowns: r.takedowns, nearMisses: r.nearMisses, maxSpeed: Math.round(r.maxSpeed), bounty: Math.round(r.banked),
       drift: Math.round(r.drift), smashed: r.smashed, escapes: r.escapes, topStars: r.topStars,
-      mission: this.director.result,
+      bonusXp: Math.round(r.bonusXp), bonusReputation: Math.round(r.bonusReputation), position: r.position, mission: this.director.result,
+      race: this.director.result?.race,
     };
   }
 
   private commit(stats: RunStats) {
     if (this.run.committed) return;
     this.run.committed = true;
+    // A rejected circuit result is shown to the player but is not a saved run.
+    // In particular, multiplayer RaceSession rows cannot create career history
+    // or bank value through the generic mission commit path.
+    if (stats.mission?.recorded === false) {
+      stats.cash = 0;
+      stats.rep = 0;
+      stats.bonusXp = 0;
+      stats.bonusReputation = 0;
+      return;
+    }
     this.endZone();
     const res = this.progress.commitRun(stats);
+    syncCareerProgress(this.progress);
     stats.rep = res.xp;
     stats.levelUp = res.levelUp;
     if (stats.result === "finished" && this.settings.mode === "checkpoint") {
@@ -735,6 +1001,22 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ events
+  /** The new ambience and opportunity layer is intentionally solo free-roam only. */
+  private localFreeRoam() {
+    return this.settings.mode === "freeroam" && !this.race && !this.crew?.online;
+  }
+
+  private noteActivity(amount: number) {
+    if (!this.localFreeRoam()) return;
+    this.worldActivity = clamp(this.worldActivity + amount, 0, 100);
+    const district = districtAt(this.player.x, this.player.z);
+    this.director.noteActivity(amount, district);
+    if (amount >= 3) {
+      this.people.alert(this.player.x, this.player.z, 28 + amount * 2);
+      this.traffic.react(this.player.x, this.player.z, 35 + amount);
+    }
+  }
+
   private popup(title: string, sub = "", tone: Tone = "white", big = false) {
     this.popups = this.popups.filter((p) => p.title !== title);
     this.popups.push({ id: this.nextId++, title, sub, tone, big, born: performance.now() });
@@ -758,6 +1040,7 @@ export class Game {
     if (this.combo >= 3 && label) this.popup(`COMBO ×${this.comboMult().toFixed(2).replace(/0$/, "")}`, label, "gold");
   }
   private onTakedown(x: number, z: number) {
+    this.noteActivity(18);
     this.run.takedowns++;
     this.progress.stat("takedowns", 1);
     this.award(1500, 1200);
@@ -772,6 +1055,7 @@ export class Game {
     }
   }
   private onHeat(stars: number) {
+    this.noteActivity(3 + stars);
     const subs = ["", "police are onto you", "more units joining", "roadblocks authorized", "helicopter and spike strips", "every unit in Calder Bay"];
     this.popup(`HEAT LEVEL ${stars}`, subs[stars], "red", true);
     this.audio.heatUp(stars);
@@ -779,18 +1063,24 @@ export class Game {
     if (lines[stars]) this.say("DISPATCH", lines[stars]);
   }
   private onEvaded(bounty: number) {
+    this.noteActivity(8);
     this.run.escapes++;
-    this.run.banked += bounty;
-    this.award(bounty + 1000, bounty);
-    this.popup("ESCAPED", `$${bounty.toLocaleString()} bounty banked`, "green", true);
+    const claim = this.progress.claimPoliceEscape(bounty);
+    this.run.bonusXp += claim.xp;
+    this.run.bonusReputation += claim.reputation;
+    this.run.banked += claim.cash;
+    this.award(claim.cash * 1.5 + (claim.first ? 1000 : 0), claim.cash);
+    this.popup("ESCAPED", claim.first ? `$${claim.cash.toLocaleString()} bounty banked` : "Escape recorded • today's bounty already claimed", "green", true);
     this.audio.evaded();
     this.bumpCombo(2, "heat bonus");
     this.progress.stat("escapes", 1);
     if (this.pursuitPeak >= 4) {
       this.progress.stat("escapesHot", 1);
-      const extra = 600 * this.pursuitPeak;
-      this.award(extra, extra);
-      this.reward("HOT ESCAPE", `Heat ${this.pursuitPeak} shaken off  •  +$${extra.toLocaleString()}`);
+      if (claim.first) {
+        const extra = 600 * this.pursuitPeak;
+        this.award(extra, extra);
+        this.reward("HOT ESCAPE", `Heat ${this.pursuitPeak} shaken off  •  +$${extra.toLocaleString()}`);
+      }
     }
     this.pursuitPeak = 0;
   }
@@ -841,6 +1131,11 @@ export class Game {
   // ------------------------------------------------------------------ simulation
   private update(raw: number) {
     if (this.fakeNow !== null) this.fakeNow += raw * 1000;
+    if (this.showroomActive) {
+      this.time += raw;
+      this.updateShowroom(raw);
+      return;
+    }
     if (this.slowT > 0) {
       this.slowT -= raw;
       if (this.slowT <= 0) this.timeScale = 1;
@@ -881,11 +1176,12 @@ export class Game {
     if (this.police.stars > 0) {
       const live = this.police.cops.filter((c) => c.active && !c.down && c.chasing);
       live.sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
-      for (const c of live.slice(0, 3)) cops.push(Math.round(c.x * 10) / 10, Math.round(c.z * 10) / 10, Math.round(c.yaw * 100) / 100);
+      for (const c of live.slice(0, 5)) cops.push(Math.round(c.x * 10) / 10, Math.round(c.z * 10) / 10, Math.round(c.yaw * 100) / 100);
     }
     const s: Omit<NetState, "t"> = {
       x: p.x, y: p.y, z: p.z, yaw: p.yaw, vx: p.vx, vz: p.vz, st: p.steer, nitro: p.nitroOn,
       score: Math.round(this.run.score), stars: this.police.stars, hp: Math.round(p.health),
+      heat: this.police.heat, pursuit: this.police.pursuit, pursuitProgress: this.police.pursuitProgress,
       ph: this.phase === "menu" ? "lobby" : this.phase, cp: this.cpIndex, cops,
     };
     net.sendState(s);
@@ -920,7 +1216,9 @@ export class Game {
     if (this.countdown <= 0) {
       this.phase = "playing";
       const mode = this.settings.mode;
-      if (mode === "pursuit") {
+      const worldStarted = !!this.director.event && !this.director.mission;
+      if (worldStarted) this.director.goWorld();
+      else if (mode === "pursuit") {
         this.police.addHeat(30);
         this.popup("GET AWAY", "lose the police to bank your bounty", "gold");
         try {
@@ -937,7 +1235,7 @@ export class Game {
 
   private updatePlaying(dt: number) {
     const p = this.player;
-    const input = this.input();
+    const input = this.race?.playerFinished ? { ...NO_INPUT, brake: true } : this.input();
     const wasNitro = p.nitroOn;
     const ev = p.update(dt, input, this.city, this.atmos.wet, true);
     if (p.nitroOn && !wasNitro) this.audio.nitro();
@@ -1000,6 +1298,7 @@ export class Game {
       if (this.driftCombo > 45) {
         const pts = Math.round(this.driftCombo);
         this.award(pts, pts / 6);
+        this.noteActivity(2);
         this.popup("DRIFT", `+${pts}`, "cyan");
         if (this.police.stars > 0) this.police.addHeat(1.2);
         this.bumpCombo(1);
@@ -1015,7 +1314,7 @@ export class Game {
       p.tires = 0;
       p.repaint(PAINTS[Math.floor(Math.random() * PAINTS.length)]);
       this.police.addHeat(-16);
-      if (this.police.pursuit === "cooldown") this.police.cooldown = Math.min(1, this.police.cooldown + 0.55);
+      if (this.police.pursuit === "cooldown" || this.police.pursuit === "searching") this.police.assistEscape(0.55);
       this.popup("REPAIRED & RESPRAYED", "fresh paint, cooler heat", "green", true);
       this.particles.burst("water", p.x, 3, p.z, 40, 5);
       this.audio.pickup();
@@ -1037,6 +1336,8 @@ export class Game {
       const prevBest = this.progress.best(`trap:${c.id}`);
       const isBest = this.progress.record(`trap:${c.id}`, Math.round(kmh));
       this.progress.stat("speedCams", 1);
+      this.director.speedTrap(c.id, kmh);
+      this.noteActivity(6);
       this.popup("SPEED TRAP", `${Math.round(kmh)} km/h${isBest ? "  •  NEW BEST" : ""}  •  +${bonus}`, isBest ? "gold" : "white", isBest);
       const tier = medalFor(kmh, TRAP_TIERS);
       if (tier > medalFor(prevBest, TRAP_TIERS)) {
@@ -1084,9 +1385,14 @@ export class Game {
 
   // ------------------------------------------------------------------ track racing
   /** Puts this car on the grid of a circuit. `goAt` is the shared start moment on this device's clock. */
-  startRace(o: { track: string; laps: number; slot: number; goAt: number }) {
+  startRace(o: { track: string; laps: number; slot: number; goAt: number; careerEvent?: string; championship?: { id: string; round: number } }): boolean {
+    this.setShowroom(false);
     const track = getTracks().get(o.track);
-    if (!track) return;
+    if (!track) return false;
+    // Career circuits and championship rounds are solo-only. Multiplayer uses
+    // RaceSession's host-refereed result path and must never feed this referee.
+    if (this.crew?.online && (o.careerEvent || o.championship)) return false;
+    const careerEvent = o.careerEvent ? MISSIONS.find((m) => m.id === o.careerEvent) ?? null : null;
     this.audio.start();
     this.resetWorld();
     this.setCar();
@@ -1107,13 +1413,21 @@ export class Game {
     this.player.reset(g.x, g.z, g.yaw);
     this.player.y = this.city.ground(g.x, g.z).y;
     this.camYaw = g.yaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
     // outline for the track map, scaled into a 100-unit box
     const pts = track.outline(10);
     const xs = pts.map((q) => q[0]), zs = pts.map((q) => q[1]);
     const ox = Math.min(...xs), oz = Math.min(...zs), w = Math.max(...xs) - ox, h = Math.max(...zs) - oz;
     const k = 100 / Math.max(w, h);
     const d = pts.map((q, i) => `${i ? "L" : "M"}${((q[0] - ox) * k).toFixed(1)} ${((q[1] - oz) * k).toFixed(1)}`).join("") + "Z";
-    this.race = { track, laps: o.laps, goAt: o.goAt, tracker: new Tracker(track, g.s, o.laps), side, go: 0, wrongT: 0, finished: false, gate: 1, resetCd: 0, map: { d, ox, oz, k, w: w * k, h: h * k } };
+    this.race = {
+      track, laps: o.laps, goAt: o.goAt, tracker: new Tracker(track, g.s, o.laps), side, go: 0, wrongT: 0, finished: false, gate: 1, resetCd: 0,
+      map: { d, ox, oz, k, w: w * k, h: h * k }, careerEvent, careerDoneAt: 0, championship: o.championship ?? null,
+      playerFinished: false, playerFinish: 0, finishDeadline: 0, finalized: false,
+      lapSeen: 0, overtakesSeen: 0,
+    };
+    if (careerEvent) this.director.beginCircuit(careerEvent, track, g, o.laps, this.settings.raceDifficulty ?? "normal", o.championship ?? null);
     this.sky.phase = this.sky.probed = track.def.phase;
     this.sky.weather = "clear";
     this.sky.rain = this.sky.mist = 0;
@@ -1122,6 +1436,28 @@ export class Game {
     this.countdown = 3.6;
     this.lastCount = 0;
     this.popup(track.def.name.toUpperCase(), `${o.laps} laps  •  get ready`, "gold", true);
+    return true;
+  }
+
+  /** Start the next validated round of a saved championship, or resume its grid. */
+  startChampionshipRound(id: string, round?: number): boolean {
+    if (this.crew?.online) return false;
+    // A result screen can retry immediately; tear down its finished scene first.
+    // An active race can never be replaced by a championship round.
+    if (this.race) {
+      if (this.phase !== "over" && this.phase !== "menu") return false;
+      this.resetWorld();
+    }
+    const save = this.progress.championship(id) ?? this.progress.startChampionship(id);
+    const def = championshipById(id);
+    if (!save || !def || save.completed) return false;
+    const index = round ?? save.nextRound;
+    if (index !== save.nextRound || !def.rounds[index]) return false;
+    const spec = def.rounds[index];
+    const mission = MISSIONS.find((m) => m.id === spec.missionId && m.kind === "circuit");
+    const track = getTracks().get(spec.track);
+    if (!mission || !track) return false;
+    return this.startRace({ track: track.id, laps: spec.laps, slot: 0, goAt: this.clockNow() + 3600, careerEvent: mission.id, championship: { id, round: index } });
   }
 
   private endRaceScene() {
@@ -1149,6 +1485,52 @@ export class Game {
     // our own copy of the lap tracker drives the gates, wrong-way warning and reset point;
     // lap counts and results always come from the host
     race.tracker.update(p.x, p.z, this.clockNow() - race.goAt);
+    if (race.careerEvent && race.tracker.lap > race.lapSeen) {
+      race.lapSeen = race.tracker.lap;
+      this.audio.lap(race.tracker.lap >= race.laps);
+    }
+    if (race.careerEvent) {
+      const next = (race.tracker.checkpoint + 1) % race.track.checkpoints.length;
+      if (next !== race.gate) {
+        race.gate = next;
+        race.side.setTarget(next);
+        this.audio.ui();
+      }
+      if (p.health <= 0 && !race.playerFinished) {
+        race.resetCd = 0;
+        this.raceReset();
+        this.popup("CAR REPAIRED", "back on the track", "white");
+      }
+      const here = race.track.at(race.tracker.cur);
+      const against = p.speed > 4 && Math.cos(here.yaw - Math.atan2(p.vx, p.vz)) < -0.3;
+      race.wrongT = against ? race.wrongT + dt : 0;
+      const total = race.laps * race.track.len;
+      const playerRemaining = Math.max(0, total - race.tracker.best);
+      if (race.tracker.finish && !race.playerFinished) {
+        race.playerFinished = true;
+        race.playerFinish = race.tracker.finish;
+        race.finishDeadline = this.clockNow() + 12000;
+        if (race.tracker.bestLap) this.progress.record(`lap:${race.track.id}`, race.tracker.bestLap, false);
+        // The validated lap transition above plays the final-lap/finish cue.
+        this.popup("FINISH", "waiting for the field", "gold", true);
+      }
+      const raceTimeMs = Math.max(0, this.clockNow() - race.goAt);
+      this.director.updateRivals(dt, playerRemaining, raceTimeMs, race.playerFinished, race.playerFinish);
+      if (this.director.overtakes > race.overtakesSeen) {
+        race.overtakesSeen = this.director.overtakes;
+        this.audio.ui();
+      }
+      const position = this.director.position;
+      this.run.position = position;
+      const fieldDone = this.director.rivals.every((r) => (r.done && !r.retired) || r.retired);
+      if (race.playerFinished) {
+        if (fieldDone || this.clockNow() >= race.finishDeadline) this.finalizeSoloRace(raceTimeMs);
+      } else if (this.director.rivals.length && fieldDone) {
+        if (!race.careerDoneAt) race.careerDoneAt = this.clockNow();
+        else if (this.clockNow() - race.careerDoneAt > 15000) this.finalizeSoloRace(raceTimeMs);
+      }
+      return;
+    }
     const here = race.track.at(race.tracker.cur);
     const against = p.speed > 4 && Math.cos(here.yaw - Math.atan2(p.vx, p.vz)) < -0.3;
     race.wrongT = against ? race.wrongT + dt : 0;
@@ -1167,6 +1549,55 @@ export class Game {
     if (me && me.status !== "racing" && !race.finished) this.finishRace(me);
   }
 
+  private soloRaceSummary(finalTimeMs: number): RaceSummary {
+    const race = this.race!;
+    const finalTime = Math.max(1, Math.round(finalTimeMs));
+    const total = race.laps * race.track.len;
+    type Row = {
+      id: string; name: string; status: "finished" | "dnf"; retired: boolean; finish: number; remaining: number;
+      bestLap: number; lastLap: number;
+    };
+    const rows: Row[] = [{
+      id: "player", name: this.progress.data.name, status: race.playerFinished ? "finished" : "dnf", retired: false,
+      finish: race.playerFinished ? race.playerFinish || finalTime : finalTime,
+      remaining: Math.max(0, total - race.tracker.best), bestLap: race.tracker.bestLap / 1000, lastLap: race.tracker.lastLap / 1000,
+    }, ...this.director.rivals.map((r): Row => ({
+      id: r.id, name: r.name, status: r.done && !r.retired ? "finished" : "dnf", retired: r.retired, finish: r.done && !r.retired ? r.finishAt || finalTime : finalTime,
+      remaining: r.remaining, bestLap: r.bestLap / 1000, lastLap: r.lastLap / 1000,
+    }))];
+    rows.sort((a, b) => {
+      if (a.status === "finished" && b.status === "finished") return a.finish - b.finish;
+      if (a.status === "finished") return -1;
+      if (b.status === "finished") return 1;
+      if (a.retired !== b.retired) return a.retired ? 1 : -1;
+      return a.remaining - b.remaining || a.name.localeCompare(b.name);
+    });
+    const leaderFinish = rows[0]?.status === "finished" ? rows[0].finish : 0;
+    const resultRows = rows.map((row, index) => ({
+      id: row.id, name: row.name, position: index + 1,
+      time: row.status === "finished" ? row.finish / 1000 : finalTime / 1000,
+      gap: row.status === "finished" && leaderFinish ? Math.max(0, (row.finish - leaderFinish) / 1000) : 0,
+      bestLap: row.bestLap, lastLap: row.lastLap, status: row.status,
+    }));
+    const player = resultRows.find((row) => row.id === "player")!;
+    return normalizeCircuitSummary({ position: player.position, field: resultRows.length, bestLap: player.bestLap, lastLap: player.lastLap, overtakes: this.director.overtakes, rows: resultRows });
+  }
+
+  private finalizeSoloRace(finalTimeMs: number) {
+    const race = this.race;
+    // This referee is exclusively for a local career circuit. If a crew joins
+    // mid-race, do not let its RaceSession result enter championship progress.
+    if (!race?.careerEvent || race.finalized || this.crew?.online) return;
+    race.finalized = race.finished = true;
+    const summary = this.soloRaceSummary(finalTimeMs);
+    this.run.position = summary.position;
+    const player = summary.rows.find((row) => row.id === "player")!;
+    this.director.finishCircuit(summary.position, player.time, summary);
+    if (race.championship && this.director.championshipSummary?.completed && !this.director.championshipSummary.rewardClaimed) {
+      this.audio.championship();
+    }
+  }
+
   /** Back onto the circuit at the last valid position (R key, or after wrecking the car). */
   private raceReset() {
     const race = this.race, p = this.player;
@@ -1178,6 +1609,8 @@ export class Game {
     p.y = q.y;
     p.nitro = nitro;
     this.camYaw = q.yaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
   }
 
   private finishRace(me: Standing) {
@@ -1185,6 +1618,7 @@ export class Game {
     race.finished = true;
     const pos = me.status === "finished" ? me.pos : 0;
     const field = this.session?.info?.grid.length ?? 1;
+    this.run.position = pos || field;
     const prize = pos ? [3000, 2000, 1400, 1000, 800][pos - 1] ?? 600 : 200;
     this.run.cash += prize;
     this.run.score += prize * 2;
@@ -1197,9 +1631,39 @@ export class Game {
 
   private raceHud(): RaceHud | null {
     const race = this.race, ses = this.session, net = this.crew;
-    if (!race || !ses?.info || !net) return null;
-    const p = this.player, st = ses.standings, me = ses.mine(), leader = st[0];
+    if (!race) return null;
+    const p = this.player;
     const dot = (x: number, z: number): [number, number] => [(x - race.map.ox) * race.map.k, (z - race.map.oz) * race.map.k];
+    const gate = race.track.at(race.track.checkpoints[race.gate]);
+    if (race.careerEvent) {
+      const total = race.laps * race.track.len;
+      const playerRemaining = Math.max(0, total - race.tracker.best);
+      const playerProgress = Math.max(0, Math.min(1, 1 - playerRemaining / total));
+      type Row = { id: string; name: string; color: string; me: boolean; lap: number; prog: number; status: string; fin: number; best: number; last: number; x: number; z: number };
+      const rows: Row[] = [{
+        id: "career-player", name: this.progress.data.name, color: "#f0a400", me: true, lap: Math.min(race.laps, race.tracker.lap + 1), prog: playerProgress,
+        status: race.playerFinished ? "finished" : "racing", fin: race.playerFinish || race.tracker.finish, best: race.tracker.bestLap, last: race.tracker.lastLap, x: p.x, z: p.z,
+      }, ...this.director.rivals.map((r): Row => ({
+        id: r.id, name: r.name, color: `#${(rivalProfile(r.id)?.color ?? 0xff4f81).toString(16).padStart(6, "0")}`, me: false,
+        lap: Math.min(race.laps, r.lap), prog: Math.max(0, Math.min(1, 1 - r.remaining / total)), status: r.done ? "finished" : r.retired ? "dnf" : "racing", fin: r.finishAt, best: r.bestLap, last: r.lastLap, x: r.x, z: r.z,
+      }))];
+      const rank = (row: Row) => row.status === "finished" ? 0 : row.status === "racing" ? 1 : 2;
+      rows.sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? a.fin - b.fin : b.prog - a.prog));
+      const me = rows.find((r) => r.me)!, leader = rows[0];
+      return {
+        track: race.track.def.name, pos: rows.indexOf(me) + 1, of: rows.length, lap: me.lap, laps: race.laps,
+        time: me.fin || (this.phase === "countdown" ? 0 : Math.max(0, this.clockNow() - race.goAt)), best: me.best, last: me.last,
+        wrongWay: race.wrongT > 0.8, offTrack: race.tracker.off, finished: race.finished, ends: 0,
+        board: rows.map((r) => ({ id: r.id, name: r.name, color: r.color, me: r.me, lap: r.lap, status: r.status,
+          gap: r.status === "finished" ? raceTime(r.fin) : r === leader ? "LEADER" : `+${Math.max(0, Math.round((leader.prog - r.prog) * total))} m` })),
+        map: race.map.d, mapW: race.map.w, mapH: race.map.h,
+        dots: rows.map((r) => { const [x, y] = dot(r.x, r.z); return { x, y, color: r.color, me: r.me }; }), gate: dot(gate.x, gate.z),
+        difficulty: this.settings.raceDifficulty ?? "normal", assist: this.director.assist, overtakes: this.director.overtakes, battle: this.director.battle,
+        startNote: race.playerFinished ? "FINISH • field completing" : undefined,
+      };
+    }
+    if (!ses?.info || !net) return null;
+    const st = ses.standings, me = ses.mine(), leader = st[0];
     const dots: RaceHud["dots"] = [];
     for (const r of st) {
       if (r.status === "left" || r.status === "dnf") continue;
@@ -1209,7 +1673,6 @@ export class Game {
       const [x, y] = dot(v.x, v.z);
       dots.push({ x, y, color: SLOT_COLORS[r.slot % SLOT_COLORS.length], me: mine });
     }
-    const gate = race.track.at(race.track.checkpoints[race.gate]);
     return {
       track: race.track.def.name, pos: me?.pos ?? 1, of: st.length,
       lap: Math.min(race.laps, Math.max(me?.lap ?? 0, race.tracker.lap) + 1), laps: race.laps,
@@ -1258,8 +1721,11 @@ export class Game {
       }
     } else if (this.driftRun > 0 && (this.driftGap += dt) > 0.7) this.driftRun = this.driftReported = 0;
 
-    // drift zones
-    const z = this.director.mission ? undefined : DRIFT_ZONES.find((q) => Math.hypot(p.x - q.x, p.z - q.z) < q.r);
+    // Drift zones are reusable activities; a career drift event enables only its named zone.
+    const careerZone = this.director.mission?.kind === "drift" ? DRIFT_ZONES.find((q) => q.id === careerMeta(this.director.mission!).zone) : undefined;
+    const z = careerZone && Math.hypot(p.x - careerZone.x, p.z - careerZone.z) < careerZone.r
+      ? careerZone
+      : this.director.mission ? undefined : DRIFT_ZONES.find((q) => Math.hypot(p.x - q.x, p.z - q.z) < q.r);
     if (z) {
       if (this.zone.id !== z.id) {
         this.endZone();
@@ -1392,6 +1858,7 @@ export class Game {
         p.vx *= keep;
         p.vz *= keep;
         this.run.smashed++;
+        this.noteActivity(1.5);
         this.award(40, 10);
         this.audio.smash();
         this.camShake = Math.min(1, this.camShake + 0.14);
@@ -1445,6 +1912,7 @@ export class Game {
         if (Math.abs(dx * fx + dz * fz) < 1.8 && Math.abs(dx * fz - dz * fx) < 4) {
           car.nearCd = 5;
           this.run.nearMisses++;
+          this.noteActivity(3);
           this.award(250, 60);
           p.nitro = Math.min(100, p.nitro + 9);
           this.popup("NEAR MISS", "+250  •  nitro up", "gold");
@@ -1527,6 +1995,13 @@ export class Game {
         }
       }
     }
+    // A restrained exhaust trail responds to throttle and nitro without
+    // changing the vehicle's acceleration or nitro specification.
+    if (input.throttle && Math.random() < dt * 13) {
+      const side = Math.random() < 0.5 ? -0.45 : 0.45;
+      this.particles.emit("exhaust", p.x - fx * 2.3 + rx * side, p.y + 0.34, p.z - fz * 2.3 + rz * side, -fx * 1.4 + p.vx * 0.08, 0.45, -fz * 1.4 + p.vz * 0.08, 0.65);
+    }
+    if (p.nitroOn && Math.random() < dt * 24) this.particles.emit("flame", p.x - fx * 2.42, p.y + 0.4, p.z - fz * 2.42, p.vx * 0.94, 0.1, p.vz * 0.94, 0.8);
     if (!skidding || p.offroad) this.skids.lift();
     if (p.health < 45 && Math.random() < dt * (45 - p.health) * 0.35) this.particles.emit("smoke", p.x + fx * 1.7, p.y + 1, p.z + fz * 1.7, p.vx * 0.4, 1.2, p.vz * 0.4, 0.7);
   }
@@ -1621,15 +2096,28 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ world
+  private addThreat(x: number, z: number, vx: number, vz: number) {
+    const i = this.threats.length;
+    const t = this.threatPool[i] ?? (this.threatPool[i] = { x: 0, z: 0, vx: 0, vz: 0 });
+    t.x = x; t.z = z; t.vx = vx; t.vz = vz;
+    this.threats.push(t);
+  }
+
   private updateWorld(dt: number) {
     const p = this.player;
-    if (p.speed > 0.8) this.threats.push({ x: p.x, z: p.z, vx: p.vx, vz: p.vz });
-    for (const c of this.police.cops) if (c.active && Math.hypot(c.vx, c.vz) > 1.5) this.threats.push({ x: c.x, z: c.z, vx: c.vx, vz: c.vz });
-    for (const c of this.traffic.cars) if (c.active && c.state === "knocked" && Math.hypot(c.vx, c.vz) > 1.5) this.threats.push({ x: c.x, z: c.z, vx: c.vx, vz: c.vz });
+    if (p.speed > 0.8) this.addThreat(p.x, p.z, p.vx, p.vz);
+    for (const c of this.police.cops) if (c.active && Math.hypot(c.vx, c.vz) > 1.5) this.addThreat(c.x, c.z, c.vx, c.vz);
+    for (const c of this.traffic.cars) if (c.active && c.state === "knocked" && Math.hypot(c.vx, c.vz) > 1.5) this.addThreat(c.x, c.z, c.vx, c.vz);
 
     const siren = this.police.stars > 0 ? this.police.nearest(p.x, p.z) : null;
-    this.traffic.update(dt, { x: p.x, z: p.z, speed: p.speed, yaw: p.yaw }, siren, this.camera);
-    const focus = new THREE.Vector3(p.x, p.y, p.z);
+    this.worldActivity = Math.max(0, this.worldActivity - dt * 2);
+    const activityDistrict = districtAt(p.x, p.z);
+    const ambience = this.localFreeRoam();
+    const activity = this.director.activityAt(activityDistrict);
+    this.traffic.setAmbience(this.atmos.night, activity, ambience);
+    this.people.setAmbience(this.atmos.night, activity, ambience);
+    this.traffic.update(dt, { x: p.x, z: p.z, speed: p.speed, yaw: p.yaw }, siren, this.camera, 0, ambience ? this.people.pedestrians() : []);
+    const focus = this.worldFocus.set(p.x, p.y, p.z);
     this.people.update(dt, this.camera, focus, this.threats, this.city);
     this.wildlife.update(dt, this.threats, focus);
     this.threats.length = 0;
@@ -1637,7 +2125,7 @@ export class Game {
     this.city.update(dt, this.atmos, this.scene.fog as THREE.Fog);
     if ((this.cullT -= dt) <= 0) {
       this.cullT = 0.4;
-      const far = this.settings.quality === "high" ? 640 : this.settings.quality === "medium" ? 520 : 380;
+      const far = this.settings.quality === "ultra" ? 760 : this.settings.quality === "high" ? 640 : this.settings.quality === "medium" ? 520 : 380;
       this.city.cull(this.camera.position.x, this.camera.position.z, Math.min(far, (this.scene.fog as THREE.Fog).far + 40));
     }
     for (const c of this.city.chimneys) {
@@ -1662,7 +2150,7 @@ export class Game {
     this.updateLights(dt);
 
     const playing = this.phase === "playing" || this.phase === "countdown";
-    this.director.update(dt, this.phase === "playing", this.settings.mode === "freeroam" && !this.crew?.online, this.settings.mode === "freeroam" && !this.crew?.online, this.nav.info?.remaining ?? 0);
+    this.director.update(dt, this.phase === "playing", this.localFreeRoam(), this.localFreeRoam(), this.nav.info?.remaining ?? 0);
     const dest = this.destination();
     if (playing && dest) this.nav.update(dt, p.x, p.z, p.yaw, p.speed, dest, dest.name, this.police.roadblock);
     else if (playing && this.nav.destination) this.nav.clear();
@@ -1774,11 +2262,25 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ camera
+  private smoothCameraFocus(target: THREE.Vector3, raw: number) {
+    if (!this.camFocusValid || this.focusVec.distanceToSquared(target) > 400) {
+      this.focusVec.copy(target);
+      this.camFocusValid = true;
+    } else {
+      this.focusVec.lerp(target, 1 - Math.exp(-raw * 24));
+    }
+  }
+
   private updateCamera(raw: number) {
     const p = this.player, cam = this.camera;
     const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
     let fov = 62;
     const clip = (fromY: number, x: number, y: number, z: number, ox = p.x, oz = p.z) => this.city.colliders.clipCamera(ox, fromY, oz, x, y, z);
+    // Cinematic cameras own the view directly. Invalidate the chase look target
+    // so returning to driving cannot interpolate from an old location.
+    if (this.photo || this.phase === "menu" || this.phase === "over" || this.phase === "arrest" || this.phase === "wreck" || this.takedownCam) {
+      this.camFocusValid = false;
+    }
     if (this.photo) {
       const o = this.photoCam, k = this.keys;
       if (k.has("a") || k.has("arrowleft")) o.yaw -= raw * 1.3;
@@ -1819,22 +2321,48 @@ export class Game {
     } else {
       const speed = p.speed;
       const velYaw = speed > 6 && p.forward > 0 ? Math.atan2(p.vx, p.vz) : p.yaw;
-      let target = p.yaw + wrap(velYaw - p.yaw) * (p.drifting ? 0.85 : 0.55) + p.steer * 0.06 * Math.min(1, speed / 25);
+      const rawSlip = wrap(velYaw - p.yaw);
+      // Filter the velocity heading separately from the car. A countersteer can
+      // remove slip quickly; the camera should follow that recovery smoothly.
+      if (!this.camFocusValid) this.camSlip = rawSlip;
+      else this.camSlip += wrap(rawSlip - this.camSlip) * (1 - Math.exp(-raw * 10));
+      const slip = this.camSlip;
+      // While drifting the camera trails the *velocity* direction so the nose is visible
+      // swinging through the corner; when it settles it smoothly recentres behind the car.
+      // During a sustained slide the drift blend holds the lead instead of snapping back each frame.
+      const driftTarget = p.drifting ? 1 : 0;
+      this.driftCamBlend += (driftTarget - this.driftCamBlend) * (1 - Math.exp(-raw * (driftTarget > this.driftCamBlend ? 5.5 : 6.5)));
+      const velFactor = 0.52 + 0.32 * this.driftCamBlend;
+      let target = p.yaw + slip * velFactor + p.steer * 0.06 * Math.min(1, speed / 25);
+      // hold the camera steady while reversing so backing up doesn't whip it round
+      if (p.forward < -2) target = this.camYaw;
       if (this.keys.has("v")) target += Math.PI;
-      this.camYaw += wrap(target - this.camYaw) * (1 - Math.exp(-raw * 7));
+      const camRate = this.camMode >= 2 ? 26 : 10.5 - 1.5 * clamp(speed / 70, 0, 1);
+      this.camYaw += wrap(target - this.camYaw) * (1 - Math.exp(-raw * camRate));
       const cs = Math.sin(this.camYaw), cc = Math.cos(this.camYaw);
+      const focusLead = 5 + clamp(speed * 0.01, 0, 1) + this.driftCamBlend * 1.5;
       if (this.camMode >= 2) {
         const ahead = this.camMode === 2 ? 0.45 : 2.45, up = this.camMode === 2 ? 1.42 : 0.72;
         const back = this.keys.has("v") ? -1 : 1;
-        cam.position.set(p.x + fx * ahead * back, p.y + up, p.z + fz * ahead * back);
-        cam.lookAt(p.x + fx * 30 * back, p.y + up - 1, p.z + fz * 30 * back);
+        // smoothed cockpit/hood mounts so acceleration pitch and bumps don't jitter the view
+        this.camHeightSmooth += (up - this.camHeightSmooth) * (1 - Math.exp(-raw * 22));
+        this.camDistSmooth += (ahead * back - this.camDistSmooth) * (1 - Math.exp(-raw * 18));
+        // Keep the chase focus current even while the hood camera owns lookAt;
+        // switching back therefore does not cut to an old target.
+        this.focusTargetVec.set(p.x + cs * focusLead, p.y + 1.15, p.z + cc * focusLead);
+        this.smoothCameraFocus(this.focusTargetVec, raw);
+        cam.position.set(p.x + fx * this.camDistSmooth, p.y + this.camHeightSmooth, p.z + fz * this.camDistSmooth);
+        cam.lookAt(p.x + fx * 30 * back, p.y + this.camHeightSmooth - 1, p.z + fz * 30 * back);
         fov = 70;
       } else {
         const far = this.camMode === 1;
-        // the camera lags on hard acceleration and closes up under braking
-        const dist = (far ? 11 : 6.8) + Math.min(1.3, speed * 0.018) + clamp(p.accel * 0.045, -0.9, 0.55);
-        const height = far ? 4.5 : 2.55;
-        let x = p.x - cs * dist, y = p.y + height, z = p.z - cc * dist;
+        // the camera lags on hard acceleration and closes up under braking (smoothed so it breathes, not steps)
+        const distT = (far ? 11 : 6.8) + Math.min(2.1, speed * 0.028) + clamp(p.accel * 0.045, -0.9, 0.55)
+          + (p.drifting ? 0.9 : 0) + (p.nitroOn ? 0.5 : 0);
+        const heightT = (far ? 4.5 : 2.55) + clamp(p.accel * 0.055, -0.5, 0.9) + (p.airborne ? 0.7 : 0) + (p.drifting ? 0.25 : 0);
+        this.camDistSmooth += (distT - this.camDistSmooth) * (1 - Math.exp(-raw * 5));
+        this.camHeightSmooth += (heightT - this.camHeightSmooth) * (1 - Math.exp(-raw * 5.5));
+        let x = p.x - cs * this.camDistSmooth, y = p.y + this.camHeightSmooth, z = p.z - cc * this.camDistSmooth;
         const t = clip(p.y + 1.5, x, y, z);
         if (t < 1) {
           x = p.x + (x - p.x) * t;
@@ -1842,7 +2370,11 @@ export class Game {
           y += (1 - t) * 2.4;
         }
         cam.position.set(x, y, z);
-        cam.lookAt(p.x + cs * 5, p.y + 1.15, p.z + cc * 5);
+        // Lead the look target so fast corners keep the road ahead in frame.
+        // The shared focus smoother also keeps mode transitions continuous.
+        this.focusTargetVec.set(p.x + cs * focusLead, p.y + 1.15, p.z + cc * focusLead);
+        this.smoothCameraFocus(this.focusTargetVec, raw);
+        cam.lookAt(this.focusVec);
       }
       fov += Math.min(1, speed / 75) * 15 + (p.nitroOn ? 8 : 0) - (this.timeScale < 1 ? 7 : 0);
       if (this.phase === "countdown") {
@@ -1850,9 +2382,11 @@ export class Game {
         const a = p.yaw + Math.PI + k * 2.5, rad = 6.8 + k * 1.4;
         cam.position.set(p.x + Math.sin(a) * rad, p.y + 2.55 - k * 1.3, p.z + Math.cos(a) * rad);
         cam.lookAt(p.x + fx * 5 * (1 - k), p.y + 1.15 - k * 0.45, p.z + fz * 5 * (1 - k));
+        this.focusTargetVec.set(p.x + cs * focusLead, p.y + 1.15, p.z + cc * focusLead);
+        this.smoothCameraFocus(this.focusTargetVec, raw);
         fov = 62 - k * 14;
       }
-      const shake = (this.camShake * 0.3 + Math.max(0, speed - 45) * 0.0011 + (p.nitroOn ? 0.018 : 0) + (p.offroad && speed > 10 ? 0.035 : 0)) * this.settings.shake;
+      const shake = (this.camShake * 0.26 + Math.max(0, speed - 50) * 0.0008 + (p.nitroOn ? 0.012 : 0) + (p.offroad && speed > 10 ? 0.025 : 0)) * this.settings.shake;
       if (shake > 0.002) {
         cam.position.x += (Math.random() - 0.5) * shake;
         cam.position.y += (Math.random() - 0.5) * shake;
@@ -1861,13 +2395,20 @@ export class Game {
     }
     const floor = this.city.ground(cam.position.x, cam.position.z).y + 0.7;
     if (cam.position.y < floor) cam.position.y = floor;
-    cam.fov += (fov - cam.fov) * Math.min(1, raw * 6);
+    cam.fov += (fov - cam.fov) * (1 - Math.exp(-raw * 6));
     cam.updateProjectionMatrix();
     this.particles.setViewport(this.renderer.domElement.height, cam.fov);
   }
 
   // ------------------------------------------------------------------ rendering
   private render(raw: number) {
+    const q = this.settings.quality;
+    this.speedLines.update(raw, this.player.speed, this.player.nitroOn,
+      !this.showroomActive && !this.photo && this.phase !== "menu" && this.phase !== "over" && (q === "high" || q === "ultra"));
+    if (this.showroomActive) {
+      this.renderer.render(this.showroom.scene, this.camera);
+      return;
+    }
     if (!this.post) {
       this.renderer.render(this.scene, this.camera);
       return;
@@ -1878,8 +2419,8 @@ export class Game {
     const low = playing && this.player.health < 28 ? 0.3 + Math.sin(this.time * 6) * 0.12 : 0;
     u.uDamage.value = Math.min(1, this.dmgFlash + low);
     u.uCool.value = this.atmos.night;
-    this.post.bloom.strength = this.atmos.bloom;
-    this.post.bloom.threshold = 1.05 - this.atmos.night * 0.18;
+    this.post.bloom.strength = this.atmos.bloom * (this.atmos.night > 0.5 ? 1 : 0.7);
+    this.post.bloom.threshold = 1.2 - this.atmos.night * 0.25;
     this.post.render(raw);
   }
 
@@ -1909,7 +2450,7 @@ export class Game {
     if (this.photo) this.updateCamera(raw);
     else this.update(raw);
     this.render(raw);
-    this.drawMinimap();
+    if (!this.showroomActive) this.drawMinimap();
   };
 
   // ------------------------------------------------------------------ HUD
@@ -1928,6 +2469,7 @@ export class Game {
       heat: this.police.heat,
       stars: this.police.stars,
       pursuit: this.police.pursuit,
+      pursuitProgress: this.police.pursuitProgress,
       cooldown: this.police.cooldown,
       bounty: Math.round(this.police.bounty),
       cash: Math.round(this.run.cash),
@@ -1969,7 +2511,11 @@ export class Game {
       mission: this.director.hud(),
       race: this.raceHud(),
       prompt: this.director.prompt ? { id: this.director.prompt.id, name: this.director.prompt.name, kind: KIND_LABEL[this.director.prompt.kind], icon: KIND_ICON[this.director.prompt.kind], brief: this.director.prompt.brief } : null,
+      worldPrompt: this.director.worldPrompt,
       district: DISTRICT_NAMES[districtAt(p.x, p.z)],
+      worldActivity: this.worldActivity / 100,
+      districtActivity: this.director.activityAt(districtAt(p.x, p.z)),
+      worldMapAvailable: this.localFreeRoam(),
       checkpoint: this.settings.mode === "checkpoint" && cp ? { index: this.cpIndex, total: this.checkpoints.length, distance: this.nav.info?.remaining ?? 0, timeLeft: this.cpTime } : null,
     };
   }
@@ -2061,7 +2607,7 @@ export class Game {
       ctx.lineTo(h.x - 7 / k, h.z - 1 / k);
       ctx.fill();
     }
-    if (this.settings.mode === "freeroam" && !this.crew?.online) for (const m of this.director.startMarkers()) {
+    if (this.localFreeRoam()) for (const m of this.director.startMarkers()) {
       dot(m.x, m.z, 7, "#ffffff");
       dot(m.x, m.z, 5, m.rival ? "#ff3b6b" : "#b06bff");
     }
@@ -2162,6 +2708,8 @@ export class Game {
     this.player.z = z;
     this.player.yaw = this.camYaw = yaw;
     this.player.vx = this.player.vz = 0;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
   }
   debugHeat(v: number) {
     this.police.addHeat(v);
@@ -2173,6 +2721,7 @@ export class Game {
     this.camera.lookAt(look[0], look[1], look[2]);
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
+    this.camFocusValid = false;
     this.atmos.update(0, this.time, new THREE.Vector3(look[0], 0, look[2]), this.camera);
     this.particles.setViewport(this.renderer.domElement.height, fov);
     const f = new THREE.Vector3(look[0], 0, look[2]);
@@ -2205,6 +2754,8 @@ export class Game {
     p.vz = Math.cos(yaw) * speed;
     this.phase = "playing";
     this.camYaw = yaw;
+    this.camFocusValid = false;
+    this.driftCamBlend = 0;
   }
   /** Runs the simulation without rendering and returns samples of the player's state. */
   debugTrace(seconds: number, input: Partial<Input>, every = 0.1) {
@@ -2238,21 +2789,32 @@ export class Game {
 
   dispose() {
     this.disposed = true;
+    this.setShowroom(false);
     cancelAnimationFrame(this.raf);
+    window.removeEventListener("pointerdown", this.onShowroomPointerDown);
+    window.removeEventListener("wheel", this.onShowroomWheel);
+    window.removeEventListener("pointermove", this.onShowroomPointerMove);
+    window.removeEventListener("pointerup", this.onShowroomPointerUp);
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);
     window.removeEventListener("blur", this.onBlur);
     window.removeEventListener("resize", this.resize);
     this.audio.stop();
-    this.remotes.dispose();
     this.post?.dispose();
+    this.post = null;
     this.atmos.dispose();
-    this.scene.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      mesh.geometry?.dispose();
-      const m = mesh.material;
-      if (m) (Array.isArray(m) ? m : [m]).forEach((x) => x.dispose());
-    });
+    this.speedLines.dispose();
+    // Collect the live scene before subsystem cleanup removes individual models.
+    // This catches invisible traffic, race scenery and crew tags as well as static batches.
+    disposeObjectTree(this.scene);
+    this.showroom.dispose();
+    this.remotes.dispose();
+    this.director.reset();
+    this.race?.side.dispose();
+    this.race = null;
+    this.player.model?.dispose();
+    this.factory.dispose();
+    this.scene.clear();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();

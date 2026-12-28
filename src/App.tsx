@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { loadImages } from "./game/assets";
 import { Game } from "./game/engine";
-import { Progress, RIM_COLORS } from "./game/progress";
+import { Progress } from "./game/progress";
 import { CARS } from "./game/vehicles";
+import { appearanceFromSettings, defaultAppearance } from "./game/garage";
+import { NO_UPGRADES } from "./game/player";
 import type { CarId, HudState, RunStats, Settings, Toast } from "./game/types";
 import { Net, type StartInfo } from "./net/net";
 import { RaceSession, type RaceInfo } from "./net/race";
 import { Menu, type Page, type StartOpts } from "./ui/Menu";
 import { Hud } from "./ui/Hud";
+import { WorldMap } from "./ui/WorldMap";
 import { RaceResults } from "./ui/Race";
 import { Loading, Pause, Results, Splash, Toasts } from "./ui/Screens";
 
 const inviteCode = () => /join=([A-Za-z0-9]{5})/.exec(window.location.hash)?.[1]?.toUpperCase() ?? null;
+const driverProfile = (name: string, settings: Settings) => ({
+  name: name.trim() || "Driver", carId: settings.carId, color: settings.color, appearance: appearanceFromSettings(settings),
+});
 type Screen = "splash" | "menu" | "game" | "results";
 
 export default function App() {
@@ -31,6 +37,7 @@ export default function App() {
   // settings only change identity when their content changes, so progress updates mid-run never reset the world
   const key = JSON.stringify(progress.settings());
   const settings = useMemo<Settings>(() => JSON.parse(key), [key]);
+  const profileAppearanceKey = JSON.stringify(appearanceFromSettings(settings));
 
   const [game, setGame] = useState<Game | null>(null);
   const [progressPct, setProgressPct] = useState(0);
@@ -39,6 +46,7 @@ export default function App() {
   const [page, setPage] = useState<Page>("home");
   const [preview, setPreview] = useState<CarId | null>(null);
   const [paused, setPaused] = useState(false);
+  const [worldMapOpen, setWorldMapOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [hud, setHud] = useState<HudState | null>(null);
   const [stats, setStats] = useState<RunStats | null>(null);
@@ -109,7 +117,8 @@ export default function App() {
   const engineSettings = useMemo<Settings>(() => {
     if (!preview) return settings;
     const spec = CARS.find((c) => c.id === preview) ?? CARS[0];
-    return { ...settings, carId: preview, color: spec.color, rim: 0, rimColor: RIM_COLORS[0], upgrades: { engine: 0, speed: 0, handling: 0, brakes: 0, nitro: 0 } };
+    const stock = defaultAppearance(spec);
+    return { ...settings, carId: preview, color: stock.color, rim: stock.rim, rimColor: stock.rimColor, appearance: stock, upgrades: { ...NO_UPGRADES } };
   }, [settings, preview]);
 
   useEffect(() => {
@@ -118,8 +127,8 @@ export default function App() {
 
   // keep everyone's view of our car / name up to date
   useEffect(() => {
-    if (crew.online) crew.updateProfile({ name: progress.data.name.trim() || "Driver", carId: settings.carId, color: settings.color });
-  }, [crew, progress, crew.status, settings.carId, settings.color, progress.data.name]);
+    if (crew.online) crew.updateProfile(driverProfile(progress.data.name, settings));
+  }, [crew, progress, crew.status, settings.carId, settings.color, profileAppearanceKey, progress.data.name]);
 
   useEffect(() => {
     if (!game || screen !== "game") return;
@@ -143,10 +152,23 @@ export default function App() {
     game?.setPaused(p, crew.online);
   }, [game, crew]);
 
+  const openWorldMap = useCallback(() => {
+    if (!game || crew.online || paused || !game.canOpenWorldMap()) return;
+    setWorldMapOpen(true);
+    game.setPaused(true);
+  }, [game, crew, paused]);
+  const closeWorldMap = useCallback(() => {
+    setWorldMapOpen(false);
+    if (!paused) game?.setPaused(false);
+  }, [game, paused]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || screen !== "game" || !game) return;
-      if (game.photo) game.togglePhoto();
+      if (worldMapOpen) {
+        e.preventDefault();
+        closeWorldMap();
+      } else if (game.photo) game.togglePhoto();
       else pause(!paused);
     };
     const onHide = () => {
@@ -158,7 +180,7 @@ export default function App() {
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onHide);
     };
-  }, [game, screen, paused, pause]);
+  }, [game, screen, paused, pause, worldMapOpen, closeWorldMap]);
 
   // unlock audio on the first tap and give every button a click sound
   useEffect(() => {
@@ -178,8 +200,26 @@ export default function App() {
     if (!game) return;
     (document.activeElement as HTMLElement | null)?.blur();
     setPaused(false);
+    setWorldMapOpen(false);
     game.setPaused(false);
     const info = o.info;
+    if (o.championship) {
+      if (crew.online) return;
+      game.bankRun();
+      override.current = { mode: "mission" };
+      bestAtStart.current = progress.data.best;
+      setPreview(null);
+      game.applySettings({ ...settingsRef.current, mode: "mission" });
+      game.unlockAudio();
+      lastStart.current = o;
+      // Always resume the saved next round; a stale retry button cannot replay a
+      // completed round or manufacture another championship payout.
+      if (game.startChampionshipRound(o.championship.id)) {
+        setHud(game.getHud());
+        setScreen("game");
+      }
+      return;
+    }
     const ov: Partial<Settings> = info ? { mode: info.mode, difficulty: info.difficulty, timeOfDay: info.timeOfDay, weather: info.weather } : o.mission ? { mode: "mission" } : o.mode ? { mode: o.mode } : {};
     override.current = Object.keys(ov).length ? ov : null;
     bestAtStart.current = progress.data.best;
@@ -187,7 +227,7 @@ export default function App() {
     game.applySettings({ ...settingsRef.current, ...ov });
     game.unlockAudio();
     lastStart.current = o;
-    game.startRun({ seed: info?.seed, spawn: o.spawn, mission: o.mission });
+    game.startRun({ seed: info?.seed, spawn: o.spawn, mission: o.mission, navigate: o.navigate });
     setHud(game.getHud());
     setScreen("game");
   };
@@ -204,6 +244,7 @@ export default function App() {
     }
     (document.activeElement as HTMLElement | null)?.blur();
     setPaused(false);
+    setWorldMapOpen(false);
     game.setPaused(false);
     override.current = { mode: "race" };
     bestAtStart.current = progress.data.best;
@@ -226,6 +267,7 @@ export default function App() {
   };
 
   const toMenu = (to?: Page) => {
+    setWorldMapOpen(false);
     const racing = override.current?.mode === "race";
     if (racing) session.quit();
     const banked = racing ? null : game?.bankRun();
@@ -271,10 +313,21 @@ export default function App() {
     if (code) {
       pendingJoin.current = null;
       setPage("crew");
-      void crew.join(code, { name: progress.data.name.trim() || "Driver", carId: settingsRef.current.carId, color: settingsRef.current.color });
+      void crew.join(code, driverProfile(progress.data.name, settingsRef.current));
       history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   }, [game, crew, progress]);
+
+  const retry = () => {
+    const championship = lastStart.current.championship;
+    if (championship && progress.championship(championship.id)?.completed) toMenu("career");
+    else start(lastStart.current);
+  };
+  const leaveResults = () => lastStart.current.championship ? toMenu("career") : toMenu();
+  const claimChampionship = (id: string) => {
+    game?.claimChampionship(id);
+    setStats((current) => current ? { ...current } : current);
+  };
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#05070c] text-white">
@@ -288,13 +341,14 @@ export default function App() {
           onMute={() => { game.toggleMute(); setMuted((m) => !m); }}
         />
       )}
-      {game && screen === "game" && hud && <Hud hud={hud} game={game} onPause={() => pause(true)} />}
+      {game && screen === "game" && hud && <Hud hud={hud} game={game} onPause={() => pause(true)} onWorldMap={openWorldMap} />}
+      {game && screen === "game" && worldMapOpen && <WorldMap game={game} onClose={closeWorldMap} />}
       {game && screen === "game" && paused && (
         <Pause settings={settings} onChange={setSettings} online={crew.online} onResume={() => pause(false)} onRestart={() => start(lastStart.current)} onMenu={() => toMenu()} />
       )}
       {game && screen === "results" && stats && (stats.result === "race"
         ? <RaceResults net={crew} session={session} stats={stats} onLobby={() => toMenu("race")} />
-        : <Results stats={stats} isBest={isBest} net={crew} onAgain={() => start(lastStart.current)} onMenu={() => toMenu()} />)}
+        : <Results stats={stats} isBest={isBest} net={crew} onAgain={retry} onMenu={leaveResults} onClaimChampionship={claimChampionship} />)}
       {game && <Toasts toasts={toasts} inGame={screen === "game"} />}
     </div>
   );

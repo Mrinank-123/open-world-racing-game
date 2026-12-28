@@ -128,7 +128,10 @@ export class Batcher {
     let g = flat(geo);
     at(g, x, y, z, ry);
     if ((def.mat as THREE.MeshStandardMaterial).vertexColors) {
-      if (color !== undefined || !g.attributes.color) g = paint(g, color ?? 0xffffff);
+      // Preserve authored vertex colors (window interiors and terrain); only paint
+      // when the caller supplies a tint or the geometry has no color attribute.
+      if (color !== undefined) g = paint(g, color);
+      else if (!g.attributes.color) g = paint(g, 0xffffff);
     } else g.deleteAttribute("color");
     g.morphAttributes = {};
     g.clearGroups();

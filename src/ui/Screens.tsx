@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { RunStats, Settings, Toast } from "../game/types";
 import { SLOT_COLORS, type Net } from "../net/net";
 import { Logo, fmtTime, money } from "./shared";
+import { championshipById, championshipReward } from "../game/championships";
 
 const TITLES = {
   arrested: ["ARRESTED", "Calder Bay PD got their hands on you.", "from-rose-400 to-blue-500"],
@@ -49,13 +50,31 @@ function CrewStandings({ net }: { net: Net }) {
   );
 }
 
-export function Results({ stats, isBest, net, onAgain, onMenu }: { stats: RunStats; isBest: boolean; net: Net; onAgain: () => void; onMenu: () => void }) {
+export function Results({ stats, isBest, net, onAgain, onMenu, onClaimChampionship }: { stats: RunStats; isBest: boolean; net: Net; onAgain: () => void; onMenu: () => void; onClaimChampionship: (id: string) => void }) {
   const job = stats.mission;
-  const [title, sub, grad] = job
-    ? ([job.won ? "MISSION COMPLETE" : "MISSION FAILED", `${job.name} — ${job.detail}`, job.won ? "from-amber-200 to-orange-500" : "from-rose-400 to-rose-600"] as const)
-    : TITLES[stats.result];
+  const circuit = stats.race ?? (job?.kind === "Circuit race" ? job.race : undefined);
+  const circuitPlayer = circuit?.rows.find((row) => row.id === "player");
+  const circuitWon = circuit?.position === 1 && circuitPlayer?.status === "finished";
+  const championshipDef = circuit?.championship ? championshipById(circuit.championship.id) : null;
+  const titleReward = championshipDef && circuit?.championship ? championshipReward(championshipDef, circuit.championship.position) : null;
+  const [title, sub, grad] = circuit
+    ? ([circuit.championship?.completed
+      ? circuit.championship.position === 1 ? "CHAMPION!" : "SEASON COMPLETE"
+      : circuitWon ? "WINNER!" : circuitPlayer?.status === "finished" ? `FINISHED P${circuit.position}` : "DID NOT FINISH",
+    `${job?.name ?? "Circuit race"} — ${job?.detail ?? "Solo circuit result"}`,
+    circuitWon || circuit.championship?.position === 1 ? "from-amber-200 to-orange-500" : "from-teal-200 to-cyan-500"] as const)
+    : job
+      ? ([job.won ? "MISSION COMPLETE" : "MISSION FAILED", `${job.name} — ${job.detail}`, job.won ? "from-amber-200 to-orange-500" : "from-rose-400 to-rose-600"] as const)
+      : TITLES[stats.result];
   const crewOn = net.online && net.players.length > 1;
-  const rows: [string, string][] = [
+  const rows: [string, string][] = circuit ? [
+    ["Race time", fmtTime(job?.time ?? 0)],
+    ["Best lap", circuit.bestLap ? fmtTime(circuit.bestLap) : "—"],
+    ["Last lap", circuit.lastLap ? fmtTime(circuit.lastLap) : "—"],
+    ["Overtakes", String(circuit.overtakes)],
+    ["Field", String(circuit.field)],
+    ["Championship", circuit.championship ? `${circuit.championship.points} pts` : "Solo circuit"],
+  ] : [
     ["Time", fmtTime(stats.time)],
     ["Distance", `${(stats.distance / 1000).toFixed(2)} km`],
     ["Top speed", `${stats.maxSpeed} km/h`],
@@ -72,12 +91,23 @@ export function Results({ stats, isBest, net, onAgain, onMenu }: { stats: RunSta
         <h2 className={`bg-gradient-to-r bg-clip-text font-display text-5xl font-bold italic text-transparent sm:text-7xl ${grad}`}>{title}</h2>
         <p className="mt-1 text-white/70">{sub}</p>
         {job && job.won && (
-          <p className="mt-2 font-display text-sm font-bold text-emerald-300">
-            {job.first ? "First win reward" : "Replay reward"} +{money(job.cash)} • time {job.time.toFixed(1)}s{job.newBest && !job.first ? " • NEW RECORD" : ""}
-          </p>
+          <div className="mt-2 space-y-1">
+            <p className="font-display text-sm font-bold text-emerald-300">
+              {job.first ? "First win reward" : "Replay reward"} +{money(job.cash)} • time {job.time.toFixed(1)}s{job.newBest && !job.first ? " • NEW RECORD" : ""}
+            </p>
+            {!!job.reputation && <p className="font-display text-xs font-bold text-amber-300">+{job.reputation} career reputation{job.position ? ` • finished P${job.position}` : ""}</p>}
+            {!!job.rivalDefeated?.length && <p className="text-xs text-rose-200">Rivals beaten: {job.rivalDefeated.map((id) => id[0].toUpperCase() + id.slice(1)).join(", ")}</p>}
+            {job.unlockedCar && <p className="text-xs font-bold text-cyan-200">🔓 {job.unlockedCar[0].toUpperCase() + job.unlockedCar.slice(1)} is available in the garage</p>}
+            {!!job.milestones?.length && <p className="text-xs font-bold text-amber-200">🏆 {job.milestones.length} new career milestone{job.milestones.length === 1 ? "" : "s"}</p>}
+          </div>
         )}
         {stats.levelUp && <p className="mx-auto mt-3 w-fit rounded-full bg-gradient-to-r from-amber-300 to-rose-500 px-5 py-1.5 font-display text-lg font-bold italic text-slate-950">⭐ LEVEL UP — LEVEL {stats.levelUp}</p>}
-        <div className="panel mt-5 rounded-3xl p-5">
+        {circuit && <div className="panel mt-4 rounded-3xl p-4 text-left">
+          <div className="flex items-center justify-between"><div><p className="font-display text-xs font-bold tracking-[0.25em] text-teal-300">SOLO CIRCUIT RESULTS</p><p className="mt-1 text-xs text-white/50">{job?.name} • {fmtTime(job?.time ?? 0)}</p></div><span className="font-display text-2xl font-bold text-amber-300">{circuitPlayer?.status === "dnf" ? "DNF" : `P${circuit.position}/${circuit.field}`}</span></div>
+          <div className="mt-3 space-y-1">{circuit.rows.map((row) => <div key={row.id} className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs ${row.id === "player" ? "bg-white/12" : "bg-black/25"}`}><span className="w-10 font-display text-sm font-bold">{row.status === "dnf" ? "DNF" : `P${row.position}`}</span><span className="min-w-0 flex-1 truncate font-display font-bold">{row.name}{row.id === "player" ? " (YOU)" : ""}</span><span className={`w-14 text-right ${row.bestLap > 0 ? "text-fuchsia-300" : "text-white/40"}`}>{fmtTime(row.bestLap)}</span><span className={`w-20 text-right font-display font-bold ${row.status === "dnf" ? "text-rose-300" : ""}`}>{row.status === "finished" ? fmtTime(row.time) : "DNF"}</span></div>)}</div>
+          {circuit.championship && <div className="mt-3 rounded-xl bg-amber-300/10 p-3"><div className="flex justify-between gap-2"><p className="font-display text-sm font-bold text-amber-200">{circuit.championship.name} • Round {circuit.championship.round}/{circuit.championship.rounds}</p><p className="text-xs font-bold text-amber-200">{circuit.championship.points} pts</p></div><div className="mt-2 flex flex-wrap gap-1.5">{circuit.championship.standings.map((row) => <span key={row.id} className="rounded-full bg-black/25 px-2 py-1 text-[10px]">P{row.position} {row.name}: {row.points}</span>)}</div>{circuit.championship.completed && <p className="mt-2 text-xs font-bold text-emerald-300">🏆 {circuit.championship.rewardClaimed ? "Title reward claimed" : "Title complete — claim your reward in Career HQ"}</p>}</div>}
+        </div>}
+        <div className="panel mt-4 rounded-3xl p-5">
           <div className="flex items-end justify-around">
             <div>
               <p className="text-[11px] font-semibold tracking-[0.3em] text-white/50">SCORE</p>
@@ -104,12 +134,13 @@ export function Results({ stats, isBest, net, onAgain, onMenu }: { stats: RunSta
           {crewOn && <CrewStandings net={net} />}
         </div>
         <div className="mt-4 flex justify-center gap-3">
-          {(!crewOn || net.isHost) && (
+          {(!crewOn || net.isHost) && (!circuit?.championship?.completed) && (
             <button onClick={onAgain} className="rounded-xl bg-gradient-to-r from-amber-400 to-rose-500 px-8 py-3 font-display text-lg font-bold italic text-slate-950 transition hover:brightness-110">
-              ↻ {crewOn ? "Run it again (crew)" : job ? (job.won ? "Replay mission" : "Retry mission") : "Run it again"}
+              ↻ {circuit?.championship ? "Next championship round" : crewOn ? "Run it again (crew)" : job ? (job.won ? "Replay mission" : "Retry mission") : "Run it again"}
             </button>
           )}
-          <button onClick={onMenu} className="chip rounded-xl px-8 py-3 font-display text-lg font-bold italic hover:bg-white/15">{crewOn ? "Back to lobby" : "Garage"}</button>
+          <button onClick={onMenu} className="chip rounded-xl px-8 py-3 font-display text-lg font-bold italic hover:bg-white/15">{circuit?.championship ? "Career HQ" : crewOn ? "Back to lobby" : "Garage"}</button>
+          {circuit?.championship?.completed && !circuit.championship.rewardClaimed && <button onClick={() => onClaimChampionship(circuit!.championship!.id)} className="rounded-xl bg-gradient-to-r from-amber-400 to-rose-500 px-8 py-3 font-display text-lg font-bold italic text-slate-950">🏆 Claim title • {money(titleReward?.cash ?? 0)} + {titleReward?.reputation ?? 0} rep</button>}
         </div>
         {crewOn && !net.isHost && <p className="mt-2 text-xs text-white/50">The crew leader can start the next run.</p>}
       </div>
@@ -122,7 +153,7 @@ export function Pause({ settings, onChange, online, onResume, onRestart, onMenu 
 }) {
   const cycle = <T,>(list: readonly T[], v: T) => list[(list.indexOf(v) + 1) % list.length];
   const toggles: [string, string, () => void][] = [
-    ["Graphics", settings.quality, () => onChange({ ...settings, quality: cycle(["low", "medium", "high"] as const, settings.quality) })],
+    ["Graphics", settings.quality, () => onChange({ ...settings, quality: cycle(["low", "medium", "high", "ultra"] as const, settings.quality) })],
   ];
   if (!online) {
     toggles.unshift(

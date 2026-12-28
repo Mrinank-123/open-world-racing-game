@@ -265,6 +265,14 @@ export class AudioManager {
   }
   heatUp(level: number) { [0, 1].forEach((i) => this.tone(420 + level * 60 + i * 220, 0.16, "square", 0.06, i * 0.13)); }
   evaded() { [523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.3, "triangle", 0.09, i * 0.11)); }
+  lap(final = false) {
+    const notes = final ? [392, 523, 659, 784, 1046] : [660, 990];
+    notes.forEach((f, i) => this.tone(f, final ? 0.42 : 0.2, "triangle", final ? 0.11 : 0.07, i * (final ? 0.12 : 0.09)));
+  }
+  championship() {
+    [262, 330, 392, 523, 659, 784].forEach((f, i) => this.tone(f, 0.55, "sawtooth", 0.065, i * 0.13));
+    this.tone(65, 1.1, "sine", 0.2, 0, 45);
+  }
   arrested() { [392, 311, 261].forEach((f, i) => this.tone(f, 0.5, "sawtooth", 0.07, i * 0.3)); }
   radio() {
     this.burst(0.09, "bandpass", 1800, 0.07);

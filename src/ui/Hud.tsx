@@ -247,7 +247,7 @@ function TouchPad({ game }: { game: Game }) {
 }
 
 // ------------------------------------------------------------------ main HUD
-export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause: () => void }) {
+export function Hud({ hud, game, onPause, onWorldMap }: { hud: HudState; game: Game; onPause: () => void; onWorldMap: () => void }) {
   const [touch] = useState(() => window.matchMedia("(pointer: coarse)").matches);
   const mapRef = useCallback((c: HTMLCanvasElement | null) => game.setMinimap(c), [game]);
   useEffect(() => () => game.setMinimap(null), [game]);
@@ -275,7 +275,11 @@ export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause
   if (hud.race) return <RaceView hud={hud} game={game} onPause={onPause} touch={touch} lines={lines} />;
 
   const chasing = hud.pursuit === "chase";
-  const status = hud.pursuit === "chase" ? "IN PURSUIT" : hud.pursuit === "cooldown" ? "EVADING" : hud.stars ? "WANTED" : "CLEAN";
+  const status = hud.pursuit === "chase" ? "IN PURSUIT"
+    : hud.pursuit === "searching" ? "SEARCHING"
+    : hud.pursuit === "cooldown" ? "HEAT COOLING"
+    : hud.pursuit === "escape" ? "ESCAPED"
+    : hud.stars ? "WANTED" : "CLEAN";
   const ending = hud.phase === "arrest" || hud.phase === "wreck";
   const icon = "chip pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full text-sm transition hover:bg-white/20";
 
@@ -305,17 +309,20 @@ export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause
             </div>
             <div className="mt-1.5 flex items-center gap-3">
               <div className="min-w-0 flex-1">
-                <p className={`font-display text-sm font-bold italic tracking-wider sm:text-lg ${hud.hidden ? "text-cyan-300" : chasing ? "text-rose-400" : hud.pursuit === "cooldown" ? "text-cyan-300" : hud.grace > 0 && !hud.stars ? "text-emerald-300" : "text-white/75"}`}>
+                <p className={`font-display text-sm font-bold italic tracking-wider sm:text-lg ${hud.pursuit === "escape" ? "text-emerald-300" : hud.hidden ? "text-cyan-300" : chasing ? "text-rose-400" : hud.pursuit === "searching" || hud.pursuit === "cooldown" ? "text-cyan-300" : hud.grace > 0 && !hud.stars ? "text-emerald-300" : "text-white/75"}`}>
                   {hud.hidden ? "HIDDEN" : hud.grace > 0 && !hud.stars ? `COOLDOWN ${Math.floor(hud.grace / 60)}:${String(hud.grace % 60).padStart(2, "0")}` : status}
                 </p>
-                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/50">
-                  {hud.pursuit === "cooldown" ? (
-                    <div className="h-full bg-cyan-300" style={{ width: `${hud.cooldown * 100}%` }} />
-                  ) : (
-                    <div className="h-full bg-gradient-to-r from-amber-300 to-rose-600" style={{ width: `${hud.heat}%` }} />
-                  )}
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/50" title={`Heat ${Math.round(hud.heat)}%`}>
+                  <div className="h-full bg-gradient-to-r from-amber-300 to-rose-600" style={{ width: `${hud.heat}%` }} />
                 </div>
-                {hud.pursuit === "cooldown" && <p className="mt-1 text-[10px] font-bold tracking-[0.2em] text-cyan-200">ESCAPING — STAY OUT OF SIGHT</p>}
+                {(hud.pursuit === "searching" || hud.pursuit === "cooldown" || hud.pursuit === "escape") && (
+                  <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/50">
+                    <div className={`h-full ${hud.pursuit === "escape" ? "bg-emerald-300" : "bg-cyan-300"}`} style={{ width: `${(hud.pursuit === "escape" ? 1 : hud.pursuitProgress) * 100}%` }} />
+                  </div>
+                )}
+                {hud.pursuit === "searching" && <p className="mt-1 text-[10px] font-bold tracking-[0.16em] text-cyan-200">SEARCHING LAST KNOWN POSITION</p>}
+                {hud.pursuit === "cooldown" && <p className="mt-1 text-[10px] font-bold tracking-[0.16em] text-cyan-200">ESCAPE PROGRESS — STAY OUT OF SIGHT</p>}
+                {hud.pursuit === "escape" && <p className="mt-1 text-[10px] font-bold tracking-[0.16em] text-emerald-300">ESCAPE CONFIRMED — BOUNTY BANKED</p>}
                 {hud.bounty > 0 && <p className="mt-1.5 font-display text-sm font-bold tabular-nums text-amber-300">BOUNTY {money(hud.bounty)}</p>}
               </div>
               {hud.copDist >= 0 && <Radar angle={hud.copAngle} dist={hud.copDist} />}
@@ -371,7 +378,12 @@ export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause
             <canvas ref={mapRef} width={300} height={300} className="h-[116px] w-[116px] rounded-full border-[3px] border-white/25 shadow-2xl ring-4 ring-black/25 sm:h-[190px] sm:w-[190px]" />
             <p className="chip mt-2 rounded-full px-3 py-1 font-display text-xs font-semibold tracking-wide">{hud.highway && <span className="mr-1.5 rounded bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">HIGHWAY</span>}{hud.street}</p>
             <p className="mt-1 hidden text-[10px] font-bold uppercase tracking-[0.3em] text-white/70 sm:block" style={{ textShadow: "0 1px 6px #000" }}>{hud.district}</p>
+            {hud.worldMapAvailable && <div className="chip mt-1 hidden w-[190px] rounded-full px-3 py-1 sm:block" title={`City life ${Math.round(hud.districtActivity * 100)}%`}>
+              <div className="flex items-center gap-2 text-[9px] font-bold tracking-[0.18em] text-white/55"><span>CITY LIFE</span><span className="ml-auto">{Math.round(hud.districtActivity * 100)}%</span></div>
+              <div className="mt-1 h-1 overflow-hidden rounded-full bg-black/50"><div className="h-full bg-gradient-to-r from-cyan-300 to-emerald-300" style={{ width: `${hud.districtActivity * 100}%` }} /></div>
+            </div>}
             <div className="pointer-events-auto mt-2 flex gap-1.5">
+              {hud.worldMapAvailable && <button aria-label="World map" title="World map" className={icon} onClick={onWorldMap}>🗺</button>}
               <button aria-label="Pause" className={icon} onClick={onPause}>⏸</button>
               <button aria-label="Camera" className={icon} onClick={() => game.cycleCamera()}>🎥</button>
               <button aria-label="Photo mode" className={`${icon} hidden sm:flex`} onClick={() => game.togglePhoto()}>📷</button>
@@ -427,6 +439,17 @@ export function Hud({ hud, game, onPause }: { hud: HudState; game: Game; onPause
             <p className="font-display text-xl font-bold italic">{hud.prompt.name}</p>
             <p className="text-xs text-white/70">{hud.prompt.brief}</p>
             <p className="mt-1.5 font-display text-sm font-bold text-amber-300">PRESS ENTER OR TAP TO START</p>
+          </button>
+        </div>
+      )}
+
+      {hud.worldMapAvailable && hud.worldPrompt && !hud.prompt && !ending && (
+        <div className="absolute inset-x-0 top-[54%] flex justify-center px-4">
+          <button onClick={() => game.startWorldEvent(hud.worldPrompt!.id)} className="rise chip pointer-events-auto max-w-md rounded-2xl px-5 py-3 text-center" style={{ borderColor: "#35d4ff" }}>
+            <p className="text-[10px] font-bold tracking-[0.3em] text-cyan-200">{hud.worldPrompt.icon} {hud.worldPrompt.kind.toUpperCase()} • {hud.worldPrompt.difficulty}★</p>
+            <p className="font-display text-xl font-bold italic">{hud.worldPrompt.name}</p>
+            <p className="text-xs text-white/70">{hud.worldPrompt.brief}</p>
+            <p className="mt-1.5 font-display text-sm font-bold text-amber-300">{money(Math.round(hud.worldPrompt.reward * hud.worldPrompt.rewardFactor))} • {hud.worldPrompt.rewardFactor < 1 ? `${hud.worldPrompt.rewardFactor === 0 ? "PRACTICE REPLAY" : `${Math.round(hud.worldPrompt.rewardFactor * 100)}% REPLAY REWARD`} • ` : ""}PRESS ENTER OR TAP TO START</p>
           </button>
         </div>
       )}
@@ -501,6 +524,12 @@ function RaceView({ hud, game, onPause, touch, lines }: { hud: HudState; game: G
             <span className={`shrink-0 tabular-nums ${b.status === "finished" ? "text-emerald-300" : b.status === "racing" ? "text-white/65" : "text-rose-300"}`}>{b.gap}</span>
           </div>
         ))}
+        <div className="mt-1 flex flex-wrap gap-x-2 gap-y-1 border-t border-white/10 pt-1 text-[9px] font-bold uppercase tracking-wider text-white/50">
+          <span>{r.difficulty ?? "normal"} AI</span>
+          <span className={r.assist ? "text-teal-300" : ""}>assist {r.assist ? `${r.assist > 0 ? "+" : ""}${Math.round(r.assist * 100)}%` : "off"}</span>
+          {r.battle && <span className="text-rose-300">battle</span>}
+          {!!r.overtakes && <span className="text-amber-300">+{r.overtakes} passes</span>}
+        </div>
       </div>
 
       {/* position, lap, clock */}
@@ -520,6 +549,7 @@ function RaceView({ hud, game, onPause, touch, lines }: { hud: HudState; game: G
           </div>
         </div>
         {r.ends > 0 && <p className="throb chip rounded-full px-4 py-1 font-display text-sm font-bold text-amber-300">WINNER IS HOME — {r.ends}s TO FINISH</p>}
+        {r.startNote && <p className="chip rounded-full px-4 py-1 font-display text-xs font-bold text-amber-200">{r.startNote}</p>}
       </div>
 
       {/* circuit map */}

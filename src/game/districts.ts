@@ -1,12 +1,14 @@
 /** Builds everything outside the original downtown: roads, terrain and the five new districts. */
 import * as THREE from "three";
 import type { City } from "./city";
-import { MeshData, box, cyl, facadeGeo, gableRoof, planeGeo } from "./geo";
-import { CORE_HALF, WORLD, terrainHeight, type Edge } from "./roads";
+import { MeshData, box, cyl, gableRoof, planeGeo } from "./geo";
+import { buildTowerArchitecture, preserveRoofCapRandom } from "./architecture";
+import { CORE_HALF, WORLD, terrainHeight, type Edge, type RoadPoint } from "./roads";
 import { rng, textSign } from "./textures";
 import type { BodyStyle } from "./types";
 
 type R = () => number;
+type P = [number, number, number];
 const PAINT = [0x8a1f2b, 0x1f3a6e, 0xd9dde3, 0x20242b, 0x3f6e4a, 0xc7a24a, 0x6a7078];
 const pick = <T,>(r: R, a: T[]) => a[Math.floor(r() * a.length)];
 
@@ -31,6 +33,12 @@ function sign(city: City, text: string, bg: string, fg: string, x: number, y: nu
   m.position.set(x, y, z);
   m.rotation.y = ry;
   city.group.add(m);
+}
+
+function industrialSign(city: City, index: number, x: number, y: number, z: number, ry: number, w: number) {
+  const g = new THREE.PlaneGeometry(w, w * 0.19), uv = g.attributes.uv;
+  for (let k = 0; k < uv.count; k++) uv.setXY(k, (index % 2) * 0.5 + uv.getX(k) * 0.5, 1 - (Math.floor(index / 2) + 1) * 0.5 + uv.getY(k) * 0.5);
+  city.batch.add("industrial-signs", g, x, y, z, ry);
 }
 
 // ------------------------------------------------------------------ road surfaces, bridges, rails
@@ -60,6 +68,75 @@ function ribbon(city: City, e: Edge) {
   }
 }
 
+/** Raised walkways beside the existing road ribbons; junction mouths stay open. */
+function roadside(city: City, e: Edge) {
+  if (e.core || (e.kind !== "street" && e.kind !== "industrial")) return;
+  const b = city.batch, net = city.net, CHUNK = 28;
+  for (let start = 0; start + 1 < e.pts.length; start += CHUNK) {
+    const o = e.pts[start], m = new MeshData();
+    for (let i = start; i < Math.min(start + CHUNK, e.pts.length - 1); i++) {
+      const p = e.pts[i], q = e.pts[i + 1];
+      const unit = (k: number): [number, number] => {
+        const a = e.pts[Math.max(0, k - 1)], c = e.pts[Math.min(e.pts.length - 1, k + 1)];
+        const l = Math.hypot(c.x - a.x, c.z - a.z) || 1;
+        return [-(c.z - a.z) / l, (c.x - a.x) / l];
+      };
+      const [ux, uz] = unit(i), [vx, vz] = unit(i + 1);
+      for (const sign of [-1, 1] as const) {
+        const mx = (p.x + q.x) / 2 + (ux + vx) * 0.5 * sign * (e.half + 1.5);
+        const mz = (p.z + q.z) / 2 + (uz + vz) * 0.5 * sign * (e.half + 1.5);
+        if (net.under(mx, mz, 0.25)) continue;
+        const point = (r: RoadPoint, x: number, z: number, offset: number): P =>
+          [r.x - o.x + x * sign * offset, r.y + 0.14, r.z - o.z + z * sign * offset];
+        const a = point(p, ux, uz, e.half + 0.3), bb = point(p, ux, uz, e.half + 2.8);
+        const c = point(q, vx, vz, e.half + 2.8), d = point(q, vx, vz, e.half + 0.3);
+        const ua: [number, number] = [0, p.s / 4], ub: [number, number] = [1, p.s / 4];
+        const uc: [number, number] = [1, q.s / 4], ud: [number, number] = [0, q.s / 4];
+        if (sign > 0) m.quad(a, bb, c, d, ua, ub, uc, ud);
+        else m.quad(d, c, bb, a, ud, uc, ub, ua);
+        const len = Math.hypot(q.x - p.x, q.z - p.z);
+        const cx = (p.x + q.x) / 2 + (ux + vx) * 0.5 * sign * (e.half + 0.12);
+        const cz = (p.z + q.z) / 2 + (uz + vz) * 0.5 * sign * (e.half + 0.12);
+        b.add("solid", box(0.22, 0.20, len + 0.08, 0, 0, 0, 0, -Math.atan2(q.y - p.y, len)), cx, (p.y + q.y) / 2 + 0.10, cz, Math.atan2(q.x - p.x, q.z - p.z), 0xbdb8ae);
+      }
+    }
+    if (m.pos.length) b.add("walk", m.build(), o.x, 0, o.z);
+  }
+}
+
+/** Bridge-specific structure, kept separate from the shared road ribbon. */
+function bridgeDetails(city: City, e: Edge) {
+  if (e.kind !== "bridge") return;
+  const b = city.batch, net = city.net, step = 8;
+  for (let s = 12; s < e.len - 12; s += step) {
+    const p = net.at(e, s), q = net.at(e, Math.min(e.len, s + step)), m = net.at(e, Math.min(e.len, s + step / 2));
+    const flat = Math.hypot(q.x - p.x, q.z - p.z), len = Math.hypot(flat, q.y - p.y);
+    const slope = -Math.atan2(q.y - p.y, flat), yaw = m.yaw;
+    for (const side of [-1, 1] as const) {
+      const off = (e.half + 0.65) * side;
+      const x = m.x + Math.cos(yaw) * off, z = m.z - Math.sin(yaw) * off;
+      if (net.under(x, z, -0.2)) continue;
+      b.add("walk", box(1.1, 0.16, len + 0.12, 0, 0, 0, 0, slope), x, m.y + 0.16, z, yaw, 0xb8b4ac);
+      b.add("solid", box(0.22, 0.32, len + 0.12, 0, 0, 0, 0, slope), x + Math.cos(yaw) * side * 0.58, m.y + 0.30, z - Math.sin(yaw) * side * 0.58, yaw, 0xc8c3b9);
+      b.add("metal", box(0.18, 0.65, len + 0.12, 0, 0, 0, 0, slope), x - Math.cos(yaw) * side * 0.48, m.y - 0.43, z + Math.sin(yaw) * side * 0.48, yaw, 0x56636e);
+    }
+    b.add("solid", box(e.half * 2 + 1.2, 0.32, 0.35), m.x, m.y - 0.62, m.z, yaw, 0x69747d);
+    if (Math.round(s / step) % 2 === 0) b.add("solid", box(e.half * 2 - 0.4, 0.012, 0.08), m.x, m.y + 0.075, m.z, yaw, 0x596168);
+    if (Math.round(s / step) % 3 === 0) for (const side of [-1, 1] as const) {
+      const off = (e.half + 1.0) * side, x = m.x + Math.cos(yaw) * off, z = m.z - Math.sin(yaw) * off;
+      b.add("metal", cyl(0.07, 0.11, 5.5, 8), x, m.y + 2.75, z, 0, 0x39434c);
+      b.add("metal", box(1.4, 0.10, 0.10), x - Math.cos(yaw) * side * 0.6, m.y + 5.4, z + Math.sin(yaw) * side * 0.6, yaw, 0x39434c);
+      b.add("neon", new THREE.SphereGeometry(0.16, 6, 4), x - Math.cos(yaw) * side * 1.15, m.y + 5.32, z + Math.sin(yaw) * side * 1.15, 0, 0xffe0a0);
+    }
+    if (m.y > 2 && Math.round(s / step) % 4 === 0) for (const side of [-1, 1] as const) {
+      const off = (e.half + 1.4) * side, x = m.x + Math.cos(yaw) * off, z = m.z - Math.sin(yaw) * off;
+      const ground = terrainHeight(x, z), h = Math.max(2, m.y - ground + 1);
+      b.add("solid", cyl(0.65, 1.0, h, 10), x, ground + h / 2, z, 0, 0x8d9295);
+      b.add("solid", box(2.2, 0.45, 2.2), x, m.y - 0.75, z, yaw, 0x737d84);
+    }
+  }
+}
+
 function rails(city: City, e: Edge) {
   const bridge = e.kind === "bridge";
   if (!bridge && e.kind !== "mountain") return;
@@ -77,7 +154,11 @@ function rails(city: City, e: Edge) {
       b.add("metal", box(0.12, 0.3, len + 0.1, 0, 0, len / 2, 0, slope), x, p.y + 0.72, z, p.yaw, bridge ? 0xd8dde4 : 0xb9bec6);
       if (Math.round(s / 2.2) % 2 === 0) b.add("metal", box(0.14, 0.85, 0.14), x, p.y + 0.42, z, p.yaw, 0x8c929b);
     }
-    if (bridge && Math.round(s / 2.2) % 3 === 0) b.add("solid", box(e.half * 2 + 1.4, 0.7, 6.8), p.x, p.y - 0.4, p.z, p.yaw, 0x9a9da3);
+    if (bridge && Math.round(s / 2.2) % 3 === 0) {
+      // Follow the arch instead of leaving flat deck slabs through the road surface.
+      const deckSlope = -Math.atan2(q.y - p.y, len);
+      b.add("solid", box(e.half * 2 + 1.4, 0.7, 6.8, 0, 0, 0, 0, deckSlope), p.x, p.y - 0.4, p.z, p.yaw, 0x9a9da3);
+    }
     if (bridge && p.y > 1.5 && Math.round(s / 2.2) % 16 === 0) {
       b.add("solid", box(2.4, p.y + 4, 2.4), p.x, p.y / 2 - 2.6, p.z, p.yaw, 0x8b8e94);
       for (const side of [-1, 1]) {
@@ -94,6 +175,8 @@ function roads(city: City) {
   for (const e of net.edges) {
     if (e.core) continue;
     ribbon(city, e);
+    roadside(city, e);
+    bridgeDetails(city, e);
     rails(city, e);
     if (e.kind === "mountain" || e.kind === "track" || e.kind === "bridge") continue;
     for (let s = 34; s < e.len - 24; s += 62) {
@@ -154,12 +237,58 @@ function terrain(city: City) {
 // ------------------------------------------------------------------ industrial
 function warehouse(city: City, r: R, x: number, z: number, w: number, d: number) {
   const b = city.batch, h = 7 + r() * 5;
-  const col = pick(r, [0x8c949e, 0x9b6b52, 0x6f8590, 0xa89a7c, 0x7c7f86]);
-  b.add("metal", box(w, h, d), x, h / 2, z, 0, col);
+  const col = pick(r, [0xb0b8c0, 0xb58a70, 0x91a8b2, 0xc0b296, 0x9a9da4]);
+  b.add("warehouse", box(w, h, d), x, h / 2, z, 0, col);
   b.add("shingle", gableRoof(w + 0.6, d + 0.6, 2.2), x, h, z, 0, 0x5c626c);
-  for (let k = -w / 2 + 4; k < w / 2 - 3; k += 7) {
-    b.add("solid", box(4, 4.2, 0.15), x + k, 2.1, z + d / 2 + 0.05, 0, 0x2b2f36);
-    b.add("neon", box(1.4, 0.18, 0.1), x + k, 4.6, z + d / 2 + 0.1, 0, 0xffd28a);
+  // Corrugated walls, loading doors, vents and roof ribs share the existing batches.
+  for (const side of [-1, 1]) {
+    const faceZ = z + side * (d / 2 + 0.06);
+    for (let k = -w / 2 + 4; k < w / 2 - 3; k += 7) {
+      b.add("solid", box(4, 4.2, 0.15), x + k, 2.1, faceZ, 0, 0x2b2f36);
+      b.add("neon", box(1.4, 0.18, 0.1), x + k, 4.6, faceZ + side * 0.05, 0, 0xffd28a);
+    }
+    const faceX = x + side * (w / 2 + 0.06);
+    for (let k = -d / 2 + 4; k < d / 2 - 3; k += 8) {
+      b.add("solid", box(0.15, 3.6, 3.4), faceX, 1.8, z + k, 0, 0x343a40);
+      b.add("metal", box(0.18, 0.18, 3.7), faceX + side * 0.04, 4.05, z + k, 0, 0x9aa2a8);
+    }
+  }
+  const roofAngle = Math.atan2(2.2, d / 2), roofRib = Math.hypot(d / 2, 2.2);
+  for (let k = -w / 2 + 3; k < w / 2 - 2; k += 5) for (const side of [-1, 1]) {
+    b.add("metal", box(0.12, 0.08, roofRib, 0, 0, 0, 0, side * roofAngle), x + k, h + 1.12, z + side * d / 4, 0, 0x737b83);
+  }
+  const vent = Math.abs(Math.sin(x * 3.7 + z * 8.1)) % 1;
+  b.add("metal", box(1.8, 0.8, 1.4), x + (vent - 0.5) * w * 0.45, h + 2.45, z, 0, 0x8e969c);
+  const detail = rng(Math.round((x + 1000) * 73 + (z + 1000) * 31));
+  // Loading canopies and pipe runs make every warehouse frontage read at street level.
+  for (const side of [-1, 1] as const) {
+    const faceZ = z + side * (d / 2 + 0.06), faceX = x + side * (w / 2 + 0.06);
+    for (let k = -w / 2 + 4; k < w / 2 - 3; k += 7) {
+      if (Math.round(k * 3 + side) % 3 !== 0) continue;
+      b.add("metal", box(4.6, 0.16, 1.8), x + k, 4.72, faceZ + side * 0.9, 0, 0x59636b);
+      for (const dx of [-1.8, 1.8]) b.add("metal", box(0.10, 2.6, 0.10), x + k + dx, 3.42, faceZ + side * 1.65, 0, 0x707b82);
+      b.add("neon", box(3.8, 0.06, 0.08), x + k, 4.60, faceZ + side * 1.72, 0, 0xffd28a);
+    }
+    for (let k = -d / 2 + 4; k < d / 2 - 3; k += 8) {
+      if (Math.round(k * 2 + side) % 3 !== 0) continue;
+      b.add("metal", box(1.8, 0.16, 4.6), faceX + side * 0.9, 4.72, z + k, 0, 0x59636b);
+      for (const dz of [-1.8, 1.8]) b.add("metal", box(0.10, 2.6, 0.10), faceX + side * 1.65, 3.42, z + k + dz, 0, 0x707b82);
+      b.add("neon", box(0.08, 0.06, 3.8), faceX + side * 1.72, 4.60, z + k, 0, 0xffd28a);
+    }
+    b.add("metal", box(w * 0.82, 0.12, 0.12), x, 5.55, faceZ + side * 0.16, 0, 0x8a6a52);
+    for (let k = -w * 0.36; k < w * 0.36; k += 8) b.add("metal", box(0.10, 0.42, 0.18), x + k, 5.35, faceZ + side * 0.12, 0, 0x59636b);
+    b.add("metal", box(0.12, 0.12, d * 0.82), faceX + side * 0.16, 5.55, z, 0, 0x8a6a52);
+    for (let k = -d * 0.36; k < d * 0.36; k += 8) b.add("metal", box(0.18, 0.42, 0.10), faceX + side * 0.12, 5.35, z + k, 0, 0x59636b);
+  }
+  const label = Math.abs(Math.round(x * 3 + z * 7)) % 4, signY = Math.min(5.9, h - 1.5);
+  const frontWidth = Math.min(13, w * 0.32), sideWidth = Math.min(13, d * 0.32);
+  if (frontWidth > 4) for (const side of [-1, 1] as const) industrialSign(city, label, x, signY, z + side * (d / 2 + 0.22), side > 0 ? 0 : Math.PI, frontWidth);
+  if (sideWidth > 4) for (const side of [-1, 1] as const) industrialSign(city, label, x + side * (w / 2 + 0.22), signY, z, side > 0 ? Math.PI / 2 : -Math.PI / 2, sideWidth);
+  for (let i = 0; i < 3; i++) {
+    const hx = x + (detail() - 0.5) * Math.max(0, w - 8), hz = z + (detail() - 0.5) * Math.max(0, d - 6);
+    b.add("metal", box(2.4, 0.65, 1.8), hx, h + 2.35, hz, 0, 0x9aa4aa);
+    b.add("metal", cyl(0.55, 0.55, 0.12, 12), hx, h + 2.72, hz, 0, 0x59636b);
+    if (i === 0) b.add("metal", box(2.8, 0.10, 1.2), x - w * 0.22, h + 2.28, z + d * 0.18, 0, 0x7fa4b5);
   }
   solid(city, x, z, w, d, h + 2, "#8d7a68");
 }
@@ -168,7 +297,14 @@ function containers(city: City, r: R, x: number, z: number) {
   const b = city.batch;
   for (let row = 0; row < 3; row++) {
     const n = 1 + Math.floor(r() * 3);
-    for (let k = 0; k < n; k++) b.add("metal", box(6.2, 2.5, 2.5), x + (r() - 0.5) * 0.4, 1.3 + k * 2.55, z + row * 3, 0, pick(r, [0xb8402f, 0x2a6aa8, 0x3d8a52, 0xd29a2e, 0x6b6f76]));
+    for (let k = 0; k < n; k++) {
+      const cx = x + (r() - 0.5) * 0.4, cz = z + row * 3;
+      const color = pick(r, [0xb8402f, 0x2a6aa8, 0x3d8a52, 0xd29a2e, 0x6b6f76]);
+      b.add("metal", box(6.2, 2.5, 2.5), cx, 1.3 + k * 2.55, cz, 0, color);
+      for (let rib = -2.7; rib <= 2.7; rib += 0.55) for (const side of [-1, 1] as const) {
+        b.add("metal", box(0.12, 2.35, 0.06), cx + rib, 1.3 + k * 2.55, cz + side * 1.27, 0, color);
+      }
+    }
   }
   solid(city, x, z + 3, 6.2, 8.6, 5, "#a0644a");
 }
@@ -181,6 +317,17 @@ function industrial(city: City) {
       const x0 = xs[i] + 16, x1 = xs[i + 1] - 16, z0 = zs[j] + 16, z1 = zs[j + 1] - 16;
       const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, w = x1 - x0, d = z1 - z0;
       b.add(r() < 0.5 ? "dirt" : "paving", planeGeo(w + 12, d + 12, 8), cx, 0.02, cz);
+      // Painted yard lanes and a simple perimeter rail give each block a working-district identity.
+      for (let k = -w / 2 + 5; k < w / 2 - 5; k += 8) {
+        b.add("solid", box(4.2, 0.025, 0.12), cx + k, 0.055, z0 + 4, 0, 0xd6b44a);
+        b.add("solid", box(4.2, 0.025, 0.12), cx + k, 0.055, z1 - 4, 0, 0xd6b44a);
+      }
+      for (let k = -d / 2 + 5; k < d / 2 - 5; k += 8) {
+        b.add("solid", box(0.12, 0.025, 4.2), x0 + 4, 0.055, cz + k, 0, 0xd6b44a);
+        b.add("solid", box(0.12, 0.025, 4.2), x1 - 4, 0.055, cz + k, 0, 0xd6b44a);
+      }
+      for (let k = -w / 2 + 3; k < w / 2 - 3; k += 6) b.add("metal", box(0.10, 1.1, 0.10), cx + k, 0.55, z0 + 2, 0, 0x707b82);
+      b.add("metal", box(w - 4, 0.10, 0.10), cx, 1.0, z0 + 2, 0, 0x8a959c);
       for (let a = 0; a < 2; a++) {
         for (let c = 0; c < 2; c++) {
           const x = x0 + (w / 4) * (1 + 2 * a), z = z0 + (d / 4) * (1 + 2 * c);
@@ -230,10 +377,14 @@ function commercial(city: City) {
       const bw = w - 24, bd = 32, bz = z0 + 16 + bd / 2;
       if (free(city, cx, bz, bw, bd, 5)) {
         const h = 9 + r() * 4;
-        b.add("solid", box(bw, h, bd), cx, h / 2, bz, 0, 0xe4e0d8);
-        b.add("solid", box(bw + 0.6, 1.2, bd + 0.6), cx, h, bz, 0, pick(r, PAINT));
+        // Keep the legacy paint/shopfront draw order for the surrounding streets.
+        const paint = pick(r, PAINT);
+        const floors = Math.max(3, Math.round(h / 3.3));
         city.shopRing(cx, bz, bw, bd, r, [0, 1]);
-        sign(city, name, bg, "#ffffff", cx, h - 2.2, bz + bd / 2 + 0.5, 0, Math.min(34, bw * 0.6));
+        const top = buildTowerArchitecture(city, { x: cx, z: bz, w: bw, d: bd, floors, style: "modern", face: [0, 1], tint: 0xe4e0d8, base: 0, hero: true });
+        b.add("solid", box(bw + 0.6, 1.2, bd + 0.6), cx, top, bz, 0, paint);
+        sign(city, name, bg, "#ffffff", cx, top - 2.2, bz + bd / 2 + 0.5, 0, Math.min(34, bw * 0.6));
+        // The original commercial collision height was based on the continuous h.
         solid(city, cx, bz, bw + 0.8, bd + 0.8, h + 1, "#b08a9a");
       }
       for (const row of [z1 - 40, z1 - 25]) {
@@ -293,15 +444,15 @@ function residential(city: City) {
 
 // ------------------------------------------------------------------ coast
 function coast(city: City) {
-  const b = city.batch, r = rng(6004);
-  for (const [x, z, w, d] of [[575, -96, 140, 130], [575, 96, 140, 130], [520, -205, 70, 40], [520, 208, 70, 40], [640, 0, 60, 90]]) b.add("grass", planeGeo(w, d, 6), x, -0.01 + (w % 3) * 0.002, z);
-  b.add("sand", planeGeo(260, 470, 7), 575, -0.025, 0);
+  const r = rng(6004);
+  // Pelican Key's sand and grass caps are shaped in coast.ts. The old
+  // rectangular underlays extended into the water and across bridge channels.
   const hotel = (x: number, z: number, floors: number) => {
     const w = 26.4, d = 19.8;
     if (!free(city, x, z, w, d, 6)) return;
     city.shopRing(x, z, w, d, r, [-1, 0]);
-    b.add("modern", facadeGeo(w, floors * 3.3, d, 13.2, 13.2), x, 4.36, z, 0, 0xfff1e0);
-    city.roofCap(x, z, w, d, 4.36 + floors * 3.3, r, false);
+    preserveRoofCapRandom(r, 4.36 + floors * 3.3, false);
+    buildTowerArchitecture(city, { x, z, w, d, floors, style: "modern", face: [-1, 0], tint: 0xfff1e0, base: 4.36, hero: floors >= 8 });
     solid(city, x, z, w, d, 4.4 + floors * 3.3, "#d8b9a0");
   };
   hotel(540, -104, 7);

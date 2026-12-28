@@ -1,5 +1,6 @@
 import Peer, { type DataConnection } from "peerjs";
-import type { CarId, Difficulty, Mode, TimeOfDay, Weather } from "../game/types";
+import type { CarAppearance, CarId, Difficulty, Mode, PursuitState, TimeOfDay, Weather } from "../game/types";
+import { defaultAppearance, normalizeAppearance } from "../game/garage";
 
 /**
  * Shared multiplayer layer for crews (up to 7) and race lobbies (up to 5).
@@ -23,13 +24,14 @@ const SEND_MS = 62;
 
 export type RoomKind = "crew" | "race";
 export interface Room { kind: RoomKind; max: number; track: string; laps: number; stage: "lobby" | "racing" | "results" }
-export interface Profile { name: string; carId: CarId; color: string }
+export interface Profile { name: string; carId: CarId; color: string; appearance?: CarAppearance }
 export interface CrewPlayer extends Profile { id: string; slot: number; host: boolean; ready: boolean; ping: number }
 export interface NetState {
   /** sender's clock (ms) when this state was captured */
   t: number;
   x: number; y: number; z: number; yaw: number; vx: number; vz: number; st: number;
   nitro: boolean; score: number; stars: number; hp: number; ph: string; cp: number;
+  heat: number; pursuit: PursuitState; pursuitProgress: number;
   /** flat [x, z, yaw, ...] of police units chasing this player, so teammates can see them */
   cops: number[];
 }
@@ -64,11 +66,13 @@ function cleanState(s: unknown): NetState | null {
   if (!s || typeof s !== "object") return null;
   const o = s as Record<string, unknown>;
   if (typeof o.x !== "number" || typeof o.z !== "number" || !Number.isFinite(o.x) || !Number.isFinite(o.z)) return null;
-  const cops = Array.isArray(o.cops) ? o.cops.slice(0, 9).map((v) => num(v, -5000, 5000)) : [];
+  const cops = Array.isArray(o.cops) ? o.cops.slice(0, 18).map((v) => num(v, -5000, 5000)) : [];
+  const pursuit: PursuitState = o.pursuit === "chase" || o.pursuit === "searching" || o.pursuit === "cooldown" || o.pursuit === "escape" ? o.pursuit : "none";
   return {
     t: num(o.t, 0, 1e12), x: num(o.x, -5000, 5000), y: num(o.y, -100, 500), z: num(o.z, -5000, 5000), yaw: num(o.yaw, -1e4, 1e4),
     vx: num(o.vx, -200, 200), vz: num(o.vz, -200, 200), st: num(o.st, -1, 1), nitro: o.nitro === true,
     score: num(o.score, 0, 1e9), stars: num(o.stars, 0, 5), hp: num(o.hp, 0, 100, 100),
+    heat: num(o.heat, 0, 100), pursuit, pursuitProgress: num(o.pursuitProgress, 0, 1),
     ph: typeof o.ph === "string" ? o.ph.slice(0, 12) : "playing", cp: num(o.cp, 0, 99), cops: cops.length % 3 === 0 ? cops : [],
   };
 }
@@ -76,11 +80,11 @@ function cleanState(s: unknown): NetState | null {
 function cleanProfile(p: unknown): Profile {
   const o = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
   const name = String(o.name ?? "Driver").replace(/[^\p{L}\p{N} _.\-']/gu, "").trim().slice(0, 14) || "Driver";
-  return {
-    name,
-    carId: (CAR_IDS.includes(o.carId as string) ? o.carId : "vesper") as CarId,
-    color: typeof o.color === "string" && /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : "#c3102f",
-  };
+  const carId = (CAR_IDS.includes(o.carId as string) ? o.carId : "vesper") as CarId;
+  const legacyColor = typeof o.color === "string" && /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : "#c3102f";
+  const fallback = { ...defaultAppearance(), color: legacyColor };
+  const appearance = normalizeAppearance({ color: legacyColor, ...(o.appearance && typeof o.appearance === "object" ? o.appearance : {}) }, fallback);
+  return { name, carId, color: appearance.color, appearance };
 }
 
 interface Sample { s: NetState; lt: number }
@@ -518,7 +522,7 @@ export class Net {
     const me = this.me;
     if (this.isHost) {
       const prof = cleanProfile(profile);
-      if (me && (me.name !== prof.name || me.carId !== prof.carId || me.color !== prof.color)) {
+      if (me && (me.name !== prof.name || me.carId !== prof.carId || me.color !== prof.color || JSON.stringify(me.appearance ?? null) !== JSON.stringify(prof.appearance ?? null))) {
         Object.assign(me, prof, { name: this.uniqueName(prof.name, this.myId) });
         this.sendRoster();
       }

@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { CarFactory, CarModel } from "./vehicles";
 import { HALF, PITCH, type City } from "./city";
 import { districtAt, type District, type Edge, type RoadKind } from "./roads";
-import type { BodyStyle } from "./types";
+import type { BodyStyle, Quality } from "./types";
 
 interface Turn { ax: number; az: number; ay: number; bx: number; bz: number; by: number; cx: number; cz: number; t: number; len: number; e: Edge; dir: number; s: number }
 
@@ -11,12 +11,21 @@ export interface TrafficCar {
   speed: number; cruise: number; x: number; z: number; y: number; yaw: number; pitch: number;
   state: "drive" | "turn" | "knocked"; turn: Turn | null;
   vx: number; vz: number; spin: number; timer: number; nearCd: number; decided: boolean; next: Edge | null; active: boolean;
+  reactT: number; reactOff: number; reactSlow: number;
 }
 
 const STYLES: BodyStyle[] = ["sedan", "sedan", "hatch", "suv", "suv", "van", "coupe", "muscle"];
 const COLORS = [0xd9dde3, 0x20242b, 0x8a1f2b, 0x1f3a6e, 0x6a7078, 0x2f6d55, 0xc7a24a, 0xf4f4f2, 0x3c2a63, 0xd86a2b, 0x9fb7c9, 0xf5c400];
 /** How busy each district is (also used to scale how many cars exist around the player). */
 export const TRAFFIC_DENSITY: Record<District, number> = { downtown: 1, midtown: 0.8, commercial: 0.75, industrial: 0.45, coast: 0.45, residential: 0.35, mountain: 0.2 };
+/** Night shifts traffic toward offices, shops and the waterfront; quiet districts stay quiet. */
+export function trafficDensityFor(district: District, night: number, activity: number) {
+  const base = TRAFFIC_DENSITY[district];
+  const time = district === "downtown" || district === "commercial" ? 1 + night * 0.35
+    : district === "residential" || district === "coast" ? 1 - night * 0.28
+    : district === "industrial" ? 1 + (1 - night) * 0.18 : 1;
+  return Math.max(0.08, Math.min(1.35, base * time * (0.8 + activity * 0.45)));
+}
 const CRUISE: Record<RoadKind, [number, number]> = { street: [9, 6], industrial: [9, 4], highway: [21, 9], bridge: [17, 6], mountain: [10, 4], track: [7, 2] };
 const cruiseFor = (e: Edge) => CRUISE[e.kind][0] + Math.random() * CRUISE[e.kind][1];
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -29,6 +38,12 @@ export class Traffic {
   private density = 0.5;
   private districtT = 0;
   private limit = 34;
+  private night = 0;
+  private activity = 0.5;
+  private quality: Quality = "high";
+  private ambience = false;
+  private px = 0;
+  private pz = 0;
   enabled = true;
   /** how far away civilian cars are still drawn */
   view = 250;
@@ -50,19 +65,48 @@ export class Traffic {
       this.cars.push({
         model, e: city.net.edges[0], dir: 0, s: 20, lane: i % 3 === 0 ? 1 : 0, off: 1.75, speed: 0, cruise: 12, x: 0, z: 0, y: 0, yaw: 0, pitch: 0,
         state: "drive", turn: null, vx: 0, vz: 0, spin: 0, timer: 0, nearCd: 0, decided: false, next: null, active: false,
+        reactT: 0, reactOff: 0, reactSlow: 1,
       });
     }
   }
 
   setDensity(density: number, px: number, pz: number) {
     this.density = density;
+    this.px = px; this.pz = pz;
     this.applyLimit(px, pz);
+  }
+
+  setAmbience(night: number, activity: number, enabled = true) {
+    const changed = this.ambience !== enabled;
+    this.night = night;
+    this.activity = activity;
+    this.ambience = enabled;
+    if (changed) this.applyLimit(this.px, this.pz);
+  }
+  private densityFor(district: District) {
+    return this.ambience ? trafficDensityFor(district, this.night, this.activity) : TRAFFIC_DENSITY[district];
+  }
+  setQuality(quality: Quality) {
+    if (this.quality === quality) return;
+    this.quality = quality;
+    this.applyLimit(this.px, this.pz);
+  }
+
+  /** A horn, near miss or impact makes nearby drivers yield and brake briefly. */
+  react(x: number, z: number, radius = 45) {
+    for (const c of this.cars) {
+      if (!c.active || c.state === "knocked" || Math.hypot(c.x - x, c.z - z) > radius) continue;
+      c.reactT = 1.8 + Math.random() * 1.4;
+      c.reactOff = c.off >= 0 ? -2.2 : 2.2;
+      c.reactSlow = 0.62;
+    }
   }
 
   private applyLimit(px: number, pz: number) {
     if (!this.enabled) return;
-    const local = TRAFFIC_DENSITY[districtAt(px, pz)];
-    this.limit = Math.min(this.cars.length, Math.round((6 + this.density * 28) * (0.3 + 0.7 * local)));
+    const local = this.densityFor(districtAt(px, pz));
+    const pool = this.ambience ? (this.quality === "low" ? 20 : this.quality === "medium" ? 28 : this.cars.length) : this.cars.length;
+    this.limit = Math.min(pool, Math.round((6 + this.density * 28) * (0.3 + 0.7 * local)));
     let on = 0;
     for (const c of this.cars) if (c.active) on++;
     for (const c of this.cars) {
@@ -100,7 +144,7 @@ export class Traffic {
     for (let tries = 0; tries < 30; tries++) {
       const q = this.city.net.randomPoint(px, pz, min, max, 60);
       if (!q) continue;
-      if (Math.random() > TRAFFIC_DENSITY[districtAt(q.x, q.z)] + 0.15) continue;
+      if (Math.random() > this.densityFor(districtAt(q.x, q.z)) + 0.15) continue;
       c.e = q.e;
       c.dir = Math.random() < 0.5 ? 1 : 0;
       c.s = c.dir ? q.e.len - q.s : q.s;
@@ -117,6 +161,7 @@ export class Traffic {
     c.vx = c.vz = c.spin = c.timer = 0;
     c.decided = false;
     c.next = null;
+    c.reactT = 0; c.reactOff = 0; c.reactSlow = 1;
   }
 
   knock(c: TrafficCar, vx: number, vz: number, spin: number) {
@@ -168,8 +213,9 @@ export class Traffic {
     c.state = "turn";
   }
 
-  update(dt: number, player: { x: number; z: number; speed: number; yaw: number }, siren: { x: number; z: number } | null, camera: THREE.Camera, braking = 0) {
+  update(dt: number, player: { x: number; z: number; speed: number; yaw: number }, siren: { x: number; z: number } | null, camera: THREE.Camera, braking = 0, pedestrians: readonly { x: number; z: number; active?: boolean }[] = []) {
     this.honkCd -= dt;
+    this.px = player.x; this.pz = player.z;
     const city = this.city, net = city.net;
     if ((this.districtT -= dt) <= 0) {
       this.districtT = 1.5;
@@ -178,6 +224,7 @@ export class Traffic {
     for (const c of this.cars) {
       if (!c.active) continue;
       c.nearCd -= dt;
+      c.reactT = Math.max(0, c.reactT - dt);
       const pd = Math.hypot(c.x - player.x, c.z - player.z);
       if (pd > 290) this.respawn(c, player.x, player.z, 130, 240);
       let decel = false;
@@ -225,7 +272,7 @@ export class Traffic {
           this.pose(c);
         }
       } else {
-        let want = c.cruise;
+        let want = c.cruise * (this.ambience && this.night > 0.65 && districtAt(c.x, c.z) === "residential" ? 0.86 : 1);
         const dist = c.e.len - c.s;
         const node = net.nodes[c.dir ? c.e.a : c.e.b];
         // downtown traffic lights
@@ -249,7 +296,19 @@ export class Traffic {
             this.onHonk?.(ahead);
           }
         }
+        // People on the roadway are a real obstacle, not just a visual crowd.
+        for (const person of pedestrians) {
+          if (person.active === false) continue;
+          const px = person.x - c.x, pz = person.z - c.z;
+          if (px * px + pz * pz > 70 * 70) continue;
+          const pa = px * fx + pz * fz, ps = Math.abs(px * fz - pz * fx);
+          if (pa > 0 && pa < 13 && ps < 2.8) { want = 0; decel = true; break; }
+        }
         let targetOff = c.lane && c.e.half >= 7 ? 5.25 : 1.75;
+        if (c.reactT > 0) {
+          targetOff = THREE.MathUtils.clamp(targetOff + c.reactOff, -Math.max(1.2, c.e.half - 1.3), Math.max(1.2, c.e.half - 1.3));
+          want *= c.reactSlow;
+        }
         if (siren && Math.hypot(siren.x - c.x, siren.z - c.z) < 48) {
           want = Math.min(want, 3);
           targetOff = 6;

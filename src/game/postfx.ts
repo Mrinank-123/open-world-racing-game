@@ -4,11 +4,12 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { FXAAPass } from "three/examples/jsm/postprocessing/FXAAPass.js";
 
 const Grade = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
-    uSpeed: { value: 0 }, uDamage: { value: 0 }, uSat: { value: 1.1 }, uVignette: { value: 0.32 }, uCool: { value: 0 },
+    uSpeed: { value: 0 }, uDamage: { value: 0 }, uSat: { value: 1.06 }, uVignette: { value: 0.28 }, uCool: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -21,12 +22,12 @@ const Grade = {
       vec2 d = vUv - 0.5;
       float r = length(d);
       vec3 col = texture2D(tDiffuse, vUv).rgb;
-      float blur = uSpeed * smoothstep(0.2, 0.75, r) * 0.06;
+      float blur = uSpeed * smoothstep(0.2, 0.75, r) * 0.04;
       if (blur > 0.0006) {
         vec3 acc = col;
-        for (int i = 1; i < 8; i++) acc += texture2D(tDiffuse, vUv - d * blur * (float(i) / 7.0)).rgb;
-        col = acc / 8.0;
-        float ab = uSpeed * 0.006 * r;
+        for (int i = 1; i < 5; i++) acc += texture2D(tDiffuse, vUv - d * blur * (float(i) / 4.0)).rgb;
+        col = acc / 5.0;
+        float ab = uSpeed * 0.0025 * r;
         col.r = mix(col.r, texture2D(tDiffuse, vUv + d * ab).r, 0.45);
         col.b = mix(col.b, texture2D(tDiffuse, vUv - d * ab).b, 0.45);
       }
@@ -44,15 +45,18 @@ export class PostFX {
   bloom: UnrealBloomPass;
   grade: ShaderPass;
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, samples: number) {
+  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples });
+    // Multisampled HDR targets interact badly with UnrealBloom on some drivers.
+    // FXAA below gives Medium/High edges without that driver-dependent path.
+    const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 0 });
     this.composer = new EffectComposer(renderer, rt);
     this.composer.addPass(new RenderPass(scene, camera));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.3, 0.5, 0.9);
     this.composer.addPass(this.bloom);
     this.grade = new ShaderPass(Grade);
     this.composer.addPass(this.grade);
+    this.composer.addPass(new FXAAPass());
     this.composer.addPass(new OutputPass());
   }
 
@@ -67,7 +71,6 @@ export class PostFX {
 
   dispose() {
     this.composer.passes.forEach((p) => p.dispose());
-    this.composer.renderTarget1.dispose();
-    this.composer.renderTarget2.dispose();
+    this.composer.dispose();
   }
 }

@@ -9,6 +9,11 @@ import type { Atmosphere } from "./atmosphere";
 import * as T from "./textures";
 import { buildRoadNet, terrainHeight, type RoadNet } from "./roads";
 import { buildDistricts, groundHeightNearRoad } from "./districts";
+import { buildTowerArchitecture, preserveRoofCapRandom } from "./architecture";
+import { architectureTextures } from "./architecture-textures";
+import { addCityDetails } from "./city-detail";
+import { buildCoastalGeometry } from "./coast";
+import { addRoadDetails } from "./road-details";
 import type { BodyStyle } from "./types";
 
 export const PITCH = 64;
@@ -57,14 +62,30 @@ const waterFrag = /* glsl */ `
 uniform float uTime, uFogNear, uFogFar, uShore;
 uniform vec3 uSunDir, uSunColor, uHorizon, uZenith, uDeep, uFog;
 varying vec3 vW;
+float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float valueNoise(vec2 p){
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0)), f.x), f.y);
+}
+vec2 noiseGradient(vec2 p){
+  float e = 0.09, n = valueNoise(p);
+  return vec2(valueNoise(p + vec2(e, 0.0)) - n, valueNoise(p + vec2(0.0, e)) - n) / e;
+}
 void wave(vec2 p, vec2 dir, float k, float spd, float amp, inout vec2 g){ g += dir * k * amp * cos(dot(p, dir) * k + uTime * spd); }
 void main(){
-  vec2 p = vW.xz; vec2 g = vec2(0.0);
+  vec2 p = vW.xz;
+  // The ocean sits just below the sand and grass. Depth testing therefore
+  // keeps Pelican Key dry without masking holes into the bridge channels.
+  vec2 g = vec2(0.0);
   wave(p, vec2(1.0,0.2), 0.11, 1.1, 0.3, g);
   wave(p, vec2(-0.4,0.92), 0.23, 1.6, 0.15, g);
   wave(p, vec2(0.7,-0.71), 0.53, 2.3, 0.065, g);
   wave(p, vec2(0.12,0.99), 1.17, 3.2, 0.028, g);
   wave(p, vec2(-0.93,-0.36), 1.93, 3.9, 0.016, g);
+  // Two drifting noise octaves interrupt the regular wave train without
+  // turning the surface into static or a saturated color effect.
+  g += noiseGradient(p * 0.19 + vec2(uTime * 0.035, -uTime * 0.026)) * 0.055;
+  g += noiseGradient(p * 0.73 + vec2(-uTime * 0.08, uTime * 0.06)) * 0.018;
   float dist = length(cameraPosition - vW);
   float calm = 1.0 / (1.0 + dist * 0.005);
   vec3 n = normalize(vec3(-g.x * calm * 2.2, 1.0, -g.y * calm * 2.2));
@@ -72,11 +93,22 @@ void main(){
   float fres = 0.03 + 0.97 * pow(1.0 - max(dot(n, V), 0.0), 4.0);
   vec3 R = reflect(-V, n);
   vec3 sky = mix(uHorizon, uZenith, clamp(R.y * 1.7, 0.0, 1.0));
-  vec3 col = mix(uDeep, sky, fres);
-  col += uSunColor * pow(max(dot(R, uSunDir), 0.0), 180.0) * 2.5;
+  // Keep the water blue at grazing angles; a small Fresnel sky contribution
+  // and a sharp sun reflection read as a reflective sea rather than gray fog.
+  vec3 col = mix(uDeep, sky, fres * 0.46);
+  col = mix(col, uDeep * 1.35, 0.18);
+  col += uSunColor * pow(max(dot(R, uSunDir), 0.0), 180.0) * 0.01;
   float edge = vW.x - uShore - sin(vW.z * 0.11 + uTime * 0.9) * 2.2 - sin(vW.z * 0.37 - uTime) * 0.8;
-  float foam = smoothstep(5.0, 0.0, edge) * (0.55 + 0.45 * sin(vW.z * 1.9 + uTime * 2.0 + edge * 2.0));
-  col = mix(col, vec3(0.82, 0.88, 0.92) * (0.25 + length(uHorizon)), clamp(foam, 0.0, 1.0) * 0.7);
+  // Foam is a narrow band around the shoreline, not a white fill inland.
+  float foam = (1.0 - smoothstep(0.0, 1.5, abs(edge))) * (0.55 + 0.45 * sin(vW.z * 1.9 + uTime * 2.0 + edge * 2.0));
+  // Foam follows the actual superellipse shoreline, not the old rectangular
+  // sand mesh.  The shaped ocean mesh supplies the hole, so this cannot paint
+  // a line across the island interior.
+  vec2 keyQ = abs(vec2((p.x - 575.0) / 128.0, p.y / 248.0));
+  float keyEdge = pow(keyQ.x, 4.0) + pow(keyQ.y, 4.0);
+  float keyFoam = (1.0 - smoothstep(1.0, 1.12, keyEdge)) * step(1.0, keyEdge);
+  foam = max(foam, keyFoam * (0.7 + 0.3 * sin(p.y * 1.7 + uTime * 1.8 + keyEdge * 18.0)));
+  col = mix(col, vec3(0.82, 0.88, 0.92) * (0.25 + length(uHorizon)), clamp(foam, 0.0, 1.0) * 0.22);
   col = mix(col, uFog, smoothstep(uFogNear, uFogFar, dist));
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
@@ -100,10 +132,10 @@ export class City {
   readonly map: HTMLCanvasElement;
   signalTime = 0;
 
-  batch = new Batcher(192);
+  batch = new Batcher(256);
   factory: CarFactory;
   private glowing: { mat: THREE.MeshStandardMaterial; day: number; night: number }[] = [];
-  private wetMats: { mat: THREE.MeshStandardMaterial; rough: number; color: THREE.Color }[] = [];
+  private wetMats: { mat: THREE.MeshStandardMaterial; rough: number; color: THREE.Color; env: number }[] = [];
   private water: THREE.ShaderMaterial;
   private flags: THREE.Mesh[] = [];
   private boats: THREE.Object3D[] = [];
@@ -129,7 +161,7 @@ export class City {
         uTime: { value: 0 }, uFogNear: { value: 100 }, uFogFar: { value: 1000 }, uShore: { value: HALF + 52 },
         uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunColor: { value: new THREE.Color() },
         uHorizon: { value: new THREE.Color() }, uZenith: { value: new THREE.Color() },
-        uDeep: { value: new THREE.Color(0x06324a) }, uFog: { value: new THREE.Color() },
+        uDeep: { value: new THREE.Color(0x075f7d) }, uFog: { value: new THREE.Color() },
       },
     });
     this.materials(images);
@@ -142,6 +174,9 @@ export class City {
     this.signals();
     this.surroundings();
     buildDistricts(this);
+    buildCoastalGeometry(this, this.water);
+    addCityDetails(this);
+    addRoadDetails(this);
     for (const [x, z] of [[-569, 120], [57, 520], [601, -7], [-64, -57], [-519, 376]]) {
       const road = this.net.nearest(x, z, 200)!;
       const sx = road.x - Math.cos(road.yaw) * 4.5, sz = road.z + Math.sin(road.yaw) * 4.5;
@@ -165,43 +200,93 @@ export class City {
     };
     const facade = (key: Style, image: HTMLImageElement, cols: T.Span[], rows: T.Span[], seed: number, lit: number, roughness: number, metalness: number) => {
       const t = T.facadeTextures(image, cols, rows, seed, lit);
-      b.define(key, glow(std({ map: t.map, emissiveMap: t.emissive, emissive: 0xffffff, roughness, metalness, vertexColors: true }), 0, 1.15));
+      const common: THREE.MeshStandardMaterialParameters = {
+        map: t.map, bumpMap: t.map, bumpScale: key === "glass" ? 0.018 : 0.045,
+        emissiveMap: t.emissive, emissive: 0xffffff, roughness, metalness,
+        vertexColors: true, envMapIntensity: key === "glass" ? 0.9 : 0.75,
+      };
+      // A restrained coat keeps glass reflective without clipping in low sunlight.
+      const mat = key === "glass"
+        ? new THREE.MeshPhysicalMaterial({ ...common, clearcoat: 0.28, clearcoatRoughness: 0.28 })
+        : std(common);
+      b.define(key, glow(mat, 0, key === "glass" ? 0.85 : 1.15));
     };
-    facade("glass", img.glass, [[0.012, 0.247], [0.258, 0.493], [0.507, 0.74], [0.752, 0.99]], [[0.027, 0.233], [0.283, 0.49], [0.542, 0.745], [0.797, 0.988]], 101, 0.4, 0.1, 0.65);
-    facade("stone", img.stone, [[0.057, 0.187], [0.307, 0.437], [0.558, 0.688], [0.81, 0.94]], [[0.033, 0.257], [0.366, 0.59], [0.698, 0.922]], 102, 0.34, 0.85, 0.05);
-    facade("brick", img.brick, [[0.067, 0.18], [0.317, 0.43], [0.568, 0.683], [0.82, 0.933]], [[0.052, 0.212], [0.303, 0.463], [0.555, 0.715], [0.802, 0.962]], 103, 0.38, 0.9, 0);
-    facade("modern", img.modern, [[0.047, 0.17], [0.29, 0.413], [0.533, 0.655], [0.777, 0.9]], [[0.03, 0.18], [0.275, 0.43], [0.523, 0.678], [0.773, 0.928]], 104, 0.42, 0.7, 0.05);
+    facade("glass", img.glass, [[0.012, 0.247], [0.258, 0.493], [0.507, 0.74], [0.752, 0.99]], [[0.027, 0.233], [0.283, 0.49], [0.542, 0.745], [0.797, 0.988]], 101, 0.4, 0.34, 0.3);
+    facade("stone", img.stone, [[0.057, 0.187], [0.307, 0.437], [0.558, 0.688], [0.81, 0.94]], [[0.033, 0.257], [0.366, 0.59], [0.698, 0.922]], 102, 0.34, 0.88, 0.03);
+    facade("brick", img.brick, [[0.067, 0.18], [0.317, 0.43], [0.568, 0.683], [0.82, 0.933]], [[0.052, 0.212], [0.303, 0.463], [0.555, 0.715], [0.802, 0.962]], 103, 0.38, 0.92, 0);
+    facade("modern", img.modern, [[0.047, 0.17], [0.29, 0.413], [0.533, 0.655], [0.777, 0.9]], [[0.03, 0.18], [0.275, 0.43], [0.523, 0.678], [0.773, 0.928]], 104, 0.42, 0.62, 0.08);
+
+    // The architectural pass uses real recessed openings, reveals and cladding
+    // instead of stretching one window texture over an entire building.
+    const architecture = architectureTextures();
+    for (const style of ["glass", "stone", "brick", "modern"] as const) {
+      const cladding = architecture.walls[style];
+      const wall = style === "glass"
+        ? new THREE.MeshPhysicalMaterial({ map: cladding, bumpMap: cladding, bumpScale: 0.025, vertexColors: true, roughness: 0.24, metalness: 0.38, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: 1.35 })
+        : new THREE.MeshStandardMaterial({ map: cladding, bumpMap: cladding, bumpScale: style === "brick" ? 0.075 : 0.055, vertexColors: true, roughness: style === "stone" ? 0.88 : 0.72, metalness: style === "modern" ? 0.18 : 0.02, envMapIntensity: 0.85 });
+      b.define(`wall-${style}`, glow(wall, 0, style === "glass" ? 0.12 : 0.08));
+    }
+    for (const kind of ["glass", "masonry"] as const) {
+      const windows = architecture.windows[kind];
+      const material = kind === "glass"
+        ? new THREE.MeshPhysicalMaterial({ map: windows.map, emissiveMap: windows.emissive, emissive: 0xffffff, vertexColors: true, roughness: 0.12, metalness: 0.28, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 1.8 })
+        : new THREE.MeshStandardMaterial({ map: windows.map, emissiveMap: windows.emissive, emissive: 0xffffff, vertexColors: true, roughness: 0.2, metalness: 0.12, envMapIntensity: 1.2 });
+      b.define(`windows-${kind}`, glow(material, 0.04, kind === "glass" ? 1.35 : 1.8), false, true);
+    }
+
     const shops = T.facadeTextures(img.shops, [[0.02, 0.23], [0.27, 0.483], [0.525, 0.733], [0.78, 0.987]], [[0.375, 0.84]], 105, 1);
-    b.define("shops", glow(std({ map: shops.map, emissiveMap: shops.emissive, emissive: 0xffffff, roughness: 0.35, metalness: 0.15 }), 0.12, 1.1));
+    b.define("shops", glow(new THREE.MeshPhysicalMaterial({
+      map: shops.map, bumpMap: shops.map, bumpScale: 0.018, emissiveMap: shops.emissive, emissive: 0xffffff,
+      roughness: 0.24, metalness: 0.18, clearcoat: 0.48, clearcoatRoughness: 0.16, envMapIntensity: 1.25,
+    }), 0.01, 0.2));
     const signs = T.signAtlas();
     b.define("signs", glow(std({ map: signs, emissiveMap: signs, emissive: 0xffffff, roughness: 0.5 }), 0.08, 0.95), false);
+    const industrialSigns = T.industrialSignAtlas();
+    b.define("industrial-signs", glow(std({ map: industrialSigns, emissiveMap: industrialSigns, emissive: 0xffffff, roughness: 0.5, side: THREE.DoubleSide }), 0.04, 0.65), false, false);
     const ads = T.billboardAtlas();
     b.define("ads", glow(std({ map: ads, emissiveMap: ads, emissive: 0xffffff, roughness: 0.5 }), 0.15, 0.85), false);
-    b.define("roof", std({ map: T.roofTex(), vertexColors: true, roughness: 0.95 }));
+    const roof = T.roofTex();
+    const walk = T.sidewalkTex();
+    const grass = T.imageTex(img.grass);
+    const dirt = T.dirtTex();
+    const shingle = T.shingleTex();
+    b.define("roof", std({ map: roof, bumpMap: roof, bumpScale: 0.025, vertexColors: true, roughness: 0.95 }));
     b.define("solid", std({ vertexColors: true, roughness: 0.82 }));
-    b.define("metal", std({ vertexColors: true, roughness: 0.34, metalness: 0.8 }));
+    b.define("rock", std({ vertexColors: true, roughness: 0.96, flatShading: true }));
+    b.define("road-paint", std({ vertexColors: true, roughness: 0.68, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }), false, true);
+    b.define("metal", std({ map: roof, bumpMap: roof, bumpScale: 0.008, vertexColors: true, roughness: 0.3, metalness: 0.78, envMapIntensity: 1.1 }));
     b.define("neon", new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), false, false);
     const ground = (key: string, p: THREE.MeshStandardMaterialParameters, wettable: boolean) => {
+      const detail: Record<string, number> = { lane: 0.004, trackroad: 0.035, terrain: 0.035, road: 0.004, "asphalt-detail": 0.006, cross: 0.005, walk: 0.018, paving: 0.014, lot: 0.004, grass: 0.035, dirt: 0.035, sand: 0.03, beach: 0.03, wood: 0.02 };
+      if (p.map && detail[key]) { p.bumpMap = p.map; p.bumpScale = detail[key]; }
+      p.envMapIntensity = wettable ? 0.8 : 0.45;
       const m = std(p);
       b.define(key, m, false, true);
-      if (wettable) this.wetMats.push({ mat: m, rough: m.roughness, color: m.color.clone() });
+      if (wettable) this.wetMats.push({ mat: m, rough: m.roughness, color: m.color.clone(), env: m.envMapIntensity });
     };
-    ground("lane", { map: T.laneTex(img.asphalt), roughness: 0.82, side: THREE.DoubleSide }, true);
-    ground("trackroad", { map: T.dirtTex(), color: 0xb89a74, roughness: 1, side: THREE.DoubleSide }, false);
-    ground("terrain", { map: T.imageTex(img.grass), vertexColors: true, roughness: 1 }, false);
-    ground("road", { map: T.roadSegmentTex(img.asphalt), roughness: 0.82 }, true);
-    ground("cross", { map: T.intersectionTex(img.asphalt), roughness: 0.82 }, true);
-    ground("walk", { map: T.sidewalkTex(), roughness: 0.88 }, true);
-    ground("paving", { map: T.pavingTex(), roughness: 0.72 }, true);
-    ground("lot", { map: T.parkingTex(img.asphalt), roughness: 0.82 }, true);
-    ground("grass", { map: T.imageTex(img.grass), color: 0xcfdcc0, roughness: 1 }, false);
-    ground("dirt", { map: T.dirtTex(), roughness: 1 }, false);
-    ground("sand", { map: T.sandTex(), roughness: 1 }, false);
-    ground("wood", { map: T.woodTex(), roughness: 0.75 }, true);
+    ground("lane", { map: T.laneTex(img.asphalt), roughness: 0.76, side: THREE.DoubleSide }, true);
+    ground("trackroad", { map: dirt, color: 0xb89a74, roughness: 1, side: THREE.DoubleSide }, false);
+    ground("terrain", { map: grass, vertexColors: true, roughness: 1 }, false);
+    const roadTexture = T.roadSegmentTex(img.asphalt);
+    ground("road", { map: roadTexture, roughness: 0.74 }, true);
+    // Repair patches must not reuse the paint/crosswalk road texture.
+    ground("asphalt-detail", { map: T.imageTex(img.asphalt), vertexColors: true, roughness: 0.9 }, true);
+    ground("cross", { map: T.intersectionTex(img.asphalt), roughness: 0.76 }, true);
+    ground("walk", { map: walk, vertexColors: true, roughness: 0.82 }, true);
+    ground("paving", { map: T.pavingTex(), roughness: 0.68 }, true);
+    ground("lot", { map: T.parkingTex(img.asphalt), roughness: 0.76 }, true);
+    ground("grass", { map: grass, color: 0xcfdcc0, roughness: 1 }, false);
+    ground("dirt", { map: dirt, roughness: 1 }, false);
+    const sand = T.sandTex();
+    ground("sand", { map: sand, roughness: 1 }, false);
+    ground("beach", { map: sand, vertexColors: true, roughness: 1, side: THREE.DoubleSide }, false);
+    ground("wood", { map: T.woodTex(), roughness: 0.68 }, true);
+    const corrugated = T.corrugatedTex();
+    b.define("warehouse", std({ map: corrugated, bumpMap: corrugated, bumpScale: 0.035, vertexColors: true, roughness: 0.68, metalness: 0.35, envMapIntensity: 0.8 }));
     const house = T.houseTextures();
-    b.define("house", glow(std({ map: house.map, emissiveMap: house.emissive, emissive: 0xffffff, vertexColors: true, roughness: 0.78 }), 0, 1.2));
-    b.define("shingle", std({ map: T.shingleTex(), vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }));
-    b.define("pool", std({ color: 0x2a8fb0, roughness: 0.04, metalness: 0.75, emissive: 0x0b3848 }), false);
+    b.define("house", glow(std({ map: house.map, bumpMap: house.map, bumpScale: 0.035, emissiveMap: house.emissive, emissive: 0xffffff, vertexColors: true, roughness: 0.78 }), 0, 1.2));
+    b.define("shingle", std({ map: shingle, bumpMap: shingle, bumpScale: 0.025, vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }));
+    b.define("pool", new THREE.MeshPhysicalMaterial({ color: 0x176b87, roughness: 0.12, metalness: 0.25, clearcoat: 1, clearcoatRoughness: 0.08, emissive: 0x062b3a, envMapIntensity: 1.35 }), false);
   }
 
   tree(kind: TreeKind, x: number, z: number, s = 1, y = 0.12) {
@@ -214,6 +299,14 @@ export class City {
   }
 
   // ------------------------------------------------------------------ roads
+  private curbLine(x: number, z: number, length: number, axis: "x" | "z") {
+    const b = this.batch, horizontal = axis === "x";
+    b.add("walk", box(horizontal ? length : 0.24, 0.20, horizontal ? 0.24 : length), x, 0.10, z, 0, 0xc2beb6);
+    for (let d = -length / 2 + 2; d < length / 2; d += 4) {
+      b.add("solid", box(horizontal ? 0.045 : 0.26, 0.215, horizontal ? 0.26 : 0.045), x + (horizontal ? d : 0), 0.105, z + (horizontal ? 0 : d), 0, 0x77736c);
+    }
+  }
+
   private roads() {
     const b = this.batch;
     const seg = planeGeo(14, 50, 14, 50);
@@ -230,8 +323,8 @@ export class City {
     for (const s of [-1, 1]) {
       b.add("walk", planeGeo(4, len, 4), s * (HALF + 9), 0.14, 0);
       b.add("walk", planeGeo(len - 8, 4, 4), 0, 0.14, s * (HALF + 9));
-      b.add("solid", box(0.16, 0.15, len - 8), s * (HALF + 7), 0.07, 0, 0, 0xb6b2aa);
-      b.add("solid", box(len - 8, 0.15, 0.16), 0, 0.07, s * (HALF + 7), 0, 0xb6b2aa);
+      this.curbLine(s * (HALF + 7), 0, len - 8, "z");
+      this.curbLine(0, s * (HALF + 7), len - 8, "x");
     }
   }
 
@@ -243,8 +336,8 @@ export class City {
     const b = this.batch;
     b.add("walk", planeGeo(50, 50, 4), cx, 0.14, cz);
     for (const s of [-1, 1]) {
-      b.add("solid", box(0.16, 0.15, 50), cx + s * 25, 0.07, cz, 0, 0xbab6ad);
-      b.add("solid", box(50, 0.15, 0.16), cx, 0.07, cz + s * 25, 0, 0xbab6ad);
+      this.curbLine(cx + s * 25, cz, 50, "z");
+      this.curbLine(cx, cz + s * 25, 50, "x");
     }
     if (type !== "Z" && type !== "S" && type !== "R" && type !== "C") {
       this.person("loop", cx, cz, { w: 44.6, d: 44.6 });
@@ -284,6 +377,7 @@ export class City {
 
   shopRing(x: number, z: number, w: number, d: number, r: () => number, face: [number, number]) {
     const m = new MeshData();
+    const detail = T.rng(Math.round((x + 4000) * 61 + (z + 4000) * 29));
     const hw = w / 2 + 0.15, hd = d / 2 + 0.15, h = 4.2;
     type P = [number, number, number];
     const faces: { a: P; b: P; len: number; n: [number, number]; yaw: number }[] = [
@@ -301,11 +395,32 @@ export class City {
       if (!street) continue;
       const sw = f.len / count;
       for (let k = 0; k < count; k++) {
-        if (r() > 0.62) continue;
         const t = (k + 0.5) / count;
         const sx = f.a[0] + (f.b[0] - f.a[0]) * t + f.n[0] * 0.16;
         const sz = f.a[2] + (f.b[2] - f.a[2]) * t + f.n[1] * 0.16;
-        this.batch.add("signs", this.atlasPlane(sw * 0.86, sw * 0.215, Math.floor(r() * 16)), x + sx, 0.16 + 3.72, z + sz, f.yaw);
+        const edge = (u: number) => {
+          const px = f.a[0] + (f.b[0] - f.a[0]) * u + f.n[0] * 0.08;
+          const pz = f.a[2] + (f.b[2] - f.a[2]) * u + f.n[1] * 0.08;
+          this.batch.add("metal", box(0.1, 4.0, 0.18), x + px, 2.16, z + pz, f.yaw, 0x26333b);
+        };
+        edge(k / count);
+        if (k === count - 1) edge(1);
+        for (const y of [0.3, 4.05]) this.batch.add("metal", box(sw, 0.1, 0.18), x + sx, y, z + sz, f.yaw, 0x26333b);
+        if (k % 3 !== 0) {
+          const awning = [0x8a3038, 0x1f5b68, 0x6b4a2c, 0x315c46][k % 4];
+          this.batch.add("solid", box(sw * 0.88, 0.16, 0.85), x + sx + f.n[0] * 0.34, 3.25, z + sz + f.n[1] * 0.34, f.yaw, awning);
+          this.batch.add("metal", box(sw * 0.9, 0.07, 0.08), x + sx + f.n[0] * 0.76, 3.15, z + sz + f.n[1] * 0.76, f.yaw, 0xb8c0c4);
+          // Striped canvas, brackets and a door pull make each shopfront
+          // legible from the pavement without adding draw calls.
+          const lx = Math.cos(f.yaw), lz = -Math.sin(f.yaw);
+          for (let stripe = 0; stripe < 7; stripe++) {
+            const along = (stripe / 6 - 0.5) * sw * 0.82;
+            this.batch.add("solid", box(sw * 0.88 / 7, 0.17, 0.86), x + sx + f.n[0] * 0.34 + lx * along, 3.25, z + sz + f.n[1] * 0.34 + lz * along, f.yaw, stripe % 2 ? 0xe8dcc4 : awning);
+          }
+          for (const side of [-1, 1]) this.batch.add("metal", box(0.055, 0.62, 0.055), x + sx + f.n[0] * 0.58 + lx * side * sw * 0.39, 2.91, z + sz + f.n[1] * 0.58 + lz * side * sw * 0.39, f.yaw, 0x4a555c);
+          if (detail() < 0.7) this.batch.add("metal", box(0.045, 0.28, 0.045), x + sx + f.n[0] * 0.22 + lx * sw * 0.28, 1.12, z + sz + f.n[1] * 0.22 + lz * sw * 0.28, f.yaw, 0xd0d5d8);
+        }
+        if (r() <= 0.62) this.batch.add("signs", this.atlasPlane(sw * 0.86, sw * 0.215, Math.floor(r() * 16)), x + sx, 0.16 + 3.72, z + sz, f.yaw);
       }
     }
     this.batch.add("shops", m.build(), x, 0.16, z);
@@ -351,24 +466,21 @@ export class City {
 
   private tower(x: number, z: number, w: number, d: number, floors: number, style: Style, r: () => number, face: [number, number]) {
     const st = STYLES[style];
-    const b = this.batch;
-    const h = floors * st.floor;
     const base = 4.36;
     this.shopRing(x, z, w, d, r, face);
     const tint = st.tints[Math.floor(r() * st.tints.length)];
+    // Preserve the original layout random stream and overall collision height.
+    const h = floors * st.floor;
     const setback = r() < 0.45 && floors > 11;
     const lower = setback ? Math.round(floors * 0.66) * st.floor : h;
-    b.add(style, facadeGeo(w, lower, d, st.tu, st.tv), x, base, z, 0, tint);
-    let top = base + lower;
-    this.roofCap(x, z, w, d, top, r, !setback);
-    if (setback) {
-      const w2 = w - st.bay * 2, d2 = d - st.bay;
-      b.add(style, facadeGeo(w2, h - lower, d2, st.tu, st.tv), x, top, z, 0, tint);
-      top += h - lower;
-      this.roofCap(x, z, w2, d2, top, r, true);
-    }
-    // vertical corner trim
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.add("metal", box(0.3, lower, 0.3), x + (sx * w) / 2, base + lower / 2, z + (sz * d) / 2, 0, style === "glass" ? 0x6d7787 : 0xb7ad9c);
+    preserveRoofCapRandom(r, base + lower, !setback);
+    if (setback) preserveRoofCapRandom(r, base + h, true);
+    // Keep the original shopfront and footprint, but replace the single stretched
+    // facade with articulated sections and real openings.
+    const top = buildTowerArchitecture(this, {
+      x, z, w, d, floors, style, face, tint, base,
+      hero: floors >= 18, landmark: (Math.abs(x) < 100 && Math.abs(z) < 100) || floors >= 26,
+    });
     if (floors > 14 && r() < 0.35) {
       const yaw = face[1] > 0 ? 0 : face[1] < 0 ? Math.PI : face[0] > 0 ? Math.PI / 2 : -Math.PI / 2;
       const off = Math.abs(Math.sin(yaw)) > 0.5 ? w / 2 + 0.2 : d / 2 + 0.2;
@@ -425,13 +537,22 @@ export class City {
         const tint = st.tints[Math.floor(r() * st.tints.length)];
         const base = shops ? 4.36 : 0.16;
         if (shops) this.shopRing(x, z, w, d, r, [sx, sz]);
-        b.add(style, facadeGeo(w, floors * st.floor, d, st.tu, st.tv), x, base, z, 0, tint);
-        const top = base + floors * st.floor;
-        this.roofCap(x, z, w, d, top, r, false);
+        preserveRoofCapRandom(r, base + floors * st.floor, false);
+        const top = buildTowerArchitecture(this, {
+          x, z, w, d, floors, style, face: [sx, sz], tint, base, hero: floors >= 6,
+        });
         b.add("solid", box(w + 0.6, 0.35, d + 0.6), x, top - 0.1, z, 0, style === "brick" ? 0xd8cdbd : 0x50545c);
         if (!shops) {
           b.add("solid", box(2.2, 2.9, 0.2), x, 1.6, z + (sz * (d + 0.1)) / 2, 0, 0x2c3440);
           b.add("solid", box(3.2, 0.2, 1.2), x, 3.15, z + (sz * (d + 1.1)) / 2, 0, 0x6e2e2a);
+          // A restrained balcony on selected homes adds depth without changing footprints.
+          const balcony = Math.abs(Math.sin(x * 4.17 + z * 9.31)) % 1;
+          if (balcony < 0.42) {
+            const bx = x + (balcony < 0.21 ? -w * 0.22 : w * 0.22), by = base + st.floor * 1.55, bz = z + sz * (d / 2 + 0.55);
+            b.add("solid", box(3.6, 0.16, 1.1), bx, by, bz, 0, 0xb9b2a8);
+            b.add("metal", box(3.6, 0.07, 0.07), bx, by + 0.58, bz + sz * 0.5, 0, 0x4c5964);
+            for (const rx of [-1.65, 0, 1.65]) b.add("metal", box(0.06, 0.58, 0.06), bx + rx, by + 0.29, bz + sz * 0.5, 0, 0x4c5964);
+          }
           for (const k of [-6, 6]) this.tree("bush", x + k, z + (sz * (d + 1.4)) / 2, 1, 0.16);
         }
         this.colliders.addRect(x, z, w + 0.4, d + 0.4, top);
@@ -886,10 +1007,9 @@ export class City {
     const r = T.rng(555);
     const west = -1100, east = HALF + 51;
     b.add("grass", planeGeo(east - west, 1500, 9), (west + east) / 2, -0.08, 418);
-    b.add("sand", planeGeo(44, 1100, 6), HALF + 30, -0.06, 0);
-    const ocean = new THREE.Mesh(new THREE.PlaneGeometry(1600, 2800).rotateX(-Math.PI / 2), this.water);
-    ocean.position.set(HALF + 852, -0.09, 0);
-    this.group.add(ocean);
+    // buildCoastalGeometry supplies the shaped ocean and bridge channels.
+    // A second full plane underneath it only caused overdraw and obscured the
+    // island hole, so there is no redundant ocean mesh here.
     // promenade palms
     const bridge = (z: number) => Math.abs(Math.abs(z) - 192) < 14;
     for (let z = -HALF; z <= HALF; z += 17) if (!bridge(z)) this.tree("palm", HALF + 13.5 + r() * 2, z + r() * 4, 1.15, -0.05);
@@ -1163,9 +1283,10 @@ export class City {
 
   setWet(w: number) {
     for (const m of this.wetMats) {
-      m.mat.roughness = m.rough * (1 - w * 0.8);
-      m.mat.metalness = w * 0.35;
-      m.mat.color.copy(m.color).multiplyScalar(1 - w * 0.35);
+      m.mat.roughness = m.rough * (1 - w * 0.72);
+      m.mat.metalness = w * 0.28;
+      m.mat.envMapIntensity = m.env + w * 0.65;
+      m.mat.color.copy(m.color).multiplyScalar(1 - w * 0.22);
     }
   }
 
@@ -1180,7 +1301,7 @@ export class City {
     (u.uSunColor.value as THREE.Color).copy(atmos.sun.color).multiplyScalar(atmos.sun.intensity * 0.35);
     (u.uHorizon.value as THREE.Color).copy(atmos.horizon);
     (u.uZenith.value as THREE.Color).copy(atmos.zenith);
-    (u.uDeep.value as THREE.Color).set(0x07364f).multiplyScalar(1 - atmos.night * 0.85);
+    (u.uDeep.value as THREE.Color).set(0x075f7d).multiplyScalar(1 - atmos.night * 0.72);
     (u.uFog.value as THREE.Color).copy(fog.color);
     u.uFogNear.value = fog.near;
     u.uFogFar.value = fog.far * 1.3;
