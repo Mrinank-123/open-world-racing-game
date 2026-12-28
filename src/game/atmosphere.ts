@@ -58,8 +58,8 @@ void main(){
   vec3 col = mix(uHorizon, uZenith, pow(clamp(h, 0.0, 1.0), 0.48));
   col = mix(col, uGround, smoothstep(0.0, -0.2, h));
   float sd = max(dot(d, uSunDir), 0.0);
-  col += uSunColor * (pow(sd, 7.0) * 0.10 + pow(sd, 90.0) * 0.25) * (1.0 - uMoon);
-  col += uSunColor * smoothstep(0.99935, 0.99965, sd) * 8.0 * uSunDisk;
+  col += uSunColor * (pow(sd, 7.0) * 0.06 + pow(sd, 90.0) * 0.12) * (1.0 - uMoon);
+  col += uSunColor * smoothstep(0.99935, 0.99965, sd) * 3.6 * uSunDisk;
   // moon with soft craters
   float md = smoothstep(0.99925, 0.99945, sd) * uMoon;
   col += vec3(0.86, 0.9, 1.0) * md * (1.4 + noise(d.xz * 260.0) * 0.9);
@@ -67,12 +67,16 @@ void main(){
   float cl = 0.0;
   if (h > 0.0) {
     vec2 uv = d.xz / (h + 0.13) * 1.05 + vec2(uTime * 0.007, uTime * 0.0025);
-    float n = fbm(uv);
+    float detail = fbm(uv * 3.7 + vec2(4.2, 1.7));
+    float n = fbm(uv) + (detail - 0.5) * 0.16;
     cl = smoothstep(1.0 - uCoverage, 1.0 - uCoverage + 0.3, n) * smoothstep(0.0, 0.16, h);
     float shade = fbm(uv * 2.1 + uSunDir.xz * 0.4);
     vec3 cc = mix(uCloudDark, uCloudLight, smoothstep(0.34, 0.72, shade));
+    cc *= 0.88 + detail * 0.24;
     cc += uSunColor * pow(sd, 9.0) * 0.55 * (1.0 - uMoon);
+    cc += uSunColor * pow(sd, 24.0) * 0.22 * (1.0 - cl) * (1.0 - uMoon);
     col = mix(col, cc, cl * 0.82);
+    col = mix(col, uHorizon, pow(1.0 - clamp(h, 0.0, 1.0), 5.0) * 0.1);
   }
   if (uStars > 0.0 && h > 0.03) {
     vec3 p = d * 230.0; vec3 c = floor(p);
@@ -158,8 +162,8 @@ export class Atmosphere {
     this.sun.shadow.camera.right = this.sun.shadow.camera.top = 70;
     this.sun.shadow.camera.near = 20;
     this.sun.shadow.camera.far = 420;
-    this.sun.shadow.bias = -0.00025;
-    this.sun.shadow.normalBias = 0.25;
+    this.sun.shadow.bias = -0.00016;
+    this.sun.shadow.normalBias = 0.16;
     scene.add(this.sun, this.sun.target, this.hemi);
     scene.fog = new THREE.Fog(0xffffff, 100, 1000);
 
@@ -179,6 +183,22 @@ export class Atmosphere {
       this.envLights.add(p);
     });
     this.envScene.add(this.envLights);
+    // A simple ground and skyline give paint and glass something to reflect
+    // besides the sky. This probe is still generated sparingly by PMREM.
+    const envGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(120, 120),
+      new THREE.MeshBasicMaterial({ color: 0x59616b, side: THREE.DoubleSide }),
+    );
+    envGround.rotation.x = -Math.PI / 2;
+    envGround.position.y = -5;
+    this.envScene.add(envGround);
+    const envBlockMat = new THREE.MeshBasicMaterial({ color: 0x6c7883 });
+    for (let i = 0; i < 12; i++) {
+      const h = 4 + (i % 4) * 3, a = (i / 12) * Math.PI * 2;
+      const block = new THREE.Mesh(new THREE.BoxGeometry(5, h, 5), envBlockMat);
+      block.position.set(Math.sin(a) * 25, h / 2 - 5, Math.cos(a) * 25);
+      this.envScene.add(block);
+    }
 
     // rain streaks
     const N = 3200;
@@ -207,6 +227,8 @@ export class Atmosphere {
 
   setShadows(size: number) {
     this.sun.castShadow = size > 0;
+    this.sun.shadow.radius = size >= 2048 ? 2 : 1;
+    this.sun.shadow.normalBias = size >= 2048 ? 0.12 : 0.2;
     if (size > 0 && this.sun.shadow.mapSize.x !== size) {
       this.sun.shadow.mapSize.set(size, size);
       this.sun.shadow.map?.dispose();

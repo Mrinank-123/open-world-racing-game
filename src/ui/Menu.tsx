@@ -356,7 +356,7 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
       <Label>Driver name</Label>
       <input value={d.name} maxLength={14} onChange={(e) => progress.setName(e.target.value)} className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 font-display text-lg font-semibold outline-none focus:border-amber-300" />
       <Label>Graphics quality</Label>
-      <Choice<Quality> value={settings.quality} options={[["low", "Performance"], ["medium", "Balanced"], ["high", "Ultra"]]} onPick={(quality) => set({ quality })} />
+      <Choice<Quality> value={settings.quality} options={[["low", "Low"], ["medium", "Medium"], ["high", "High"], ["ultra", "Ultra"]]} onPick={(quality) => set({ quality })} />
       <p className="mt-1 text-xs text-white/40">Resolution also adapts on its own to keep the game smooth.</p>
       <Label>Audio</Label>
       <Slider label="Master volume" value={settings.master} onChange={(master) => set({ master })} />

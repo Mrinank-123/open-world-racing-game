@@ -1,6 +1,6 @@
 export type TimeOfDay = "day" | "golden" | "night" | "cycle";
 export type Weather = "clear" | "rain" | "fog" | "dynamic";
-export type Quality = "low" | "medium" | "high";
+export type Quality = "low" | "medium" | "high" | "ultra";
 import type { Guidance } from "./nav";
 import type { District } from "./roads";
 

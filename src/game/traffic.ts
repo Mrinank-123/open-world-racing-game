@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { CarFactory, CarModel } from "./vehicles";
 import { HALF, PITCH, type City } from "./city";
 import { districtAt, type District, type Edge, type RoadKind } from "./roads";
-import type { BodyStyle } from "./types";
+import type { BodyStyle, Quality } from "./types";
 
 interface Turn { ax: number; az: number; ay: number; bx: number; bz: number; by: number; cx: number; cz: number; t: number; len: number; e: Edge; dir: number; s: number }
 
@@ -40,7 +40,7 @@ export class Traffic {
   private limit = 34;
   private night = 0;
   private activity = 0.5;
-  private quality: "low" | "medium" | "high" = "high";
+  private quality: Quality = "high";
   private ambience = false;
   private px = 0;
   private pz = 0;
@@ -86,7 +86,7 @@ export class Traffic {
   private densityFor(district: District) {
     return this.ambience ? trafficDensityFor(district, this.night, this.activity) : TRAFFIC_DENSITY[district];
   }
-  setQuality(quality: "low" | "medium" | "high") {
+  setQuality(quality: Quality) {
     if (this.quality === quality) return;
     this.quality = quality;
     this.applyLimit(this.px, this.pz);

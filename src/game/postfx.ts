@@ -9,7 +9,7 @@ import { FXAAPass } from "three/examples/jsm/postprocessing/FXAAPass.js";
 const Grade = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
-    uSpeed: { value: 0 }, uDamage: { value: 0 }, uSat: { value: 1.1 }, uVignette: { value: 0.32 }, uCool: { value: 0 },
+    uSpeed: { value: 0 }, uDamage: { value: 0 }, uSat: { value: 1.06 }, uVignette: { value: 0.28 }, uCool: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -22,12 +22,12 @@ const Grade = {
       vec2 d = vUv - 0.5;
       float r = length(d);
       vec3 col = texture2D(tDiffuse, vUv).rgb;
-      float blur = uSpeed * smoothstep(0.2, 0.75, r) * 0.06;
+      float blur = uSpeed * smoothstep(0.2, 0.75, r) * 0.04;
       if (blur > 0.0006) {
         vec3 acc = col;
-        for (int i = 1; i < 8; i++) acc += texture2D(tDiffuse, vUv - d * blur * (float(i) / 7.0)).rgb;
-        col = acc / 8.0;
-        float ab = uSpeed * 0.006 * r;
+        for (int i = 1; i < 5; i++) acc += texture2D(tDiffuse, vUv - d * blur * (float(i) / 4.0)).rgb;
+        col = acc / 5.0;
+        float ab = uSpeed * 0.0025 * r;
         col.r = mix(col.r, texture2D(tDiffuse, vUv + d * ab).r, 0.45);
         col.b = mix(col.b, texture2D(tDiffuse, vUv - d * ab).b, 0.45);
       }

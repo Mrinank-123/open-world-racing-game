@@ -132,7 +132,7 @@ function normalizePrefs(value: unknown, base: Prefs): Prefs {
     timeOfDay: choice(p.timeOfDay, ["day", "golden", "night", "cycle"] as const, base.timeOfDay),
     weather: choice(p.weather, ["clear", "rain", "fog", "dynamic"] as const, base.weather),
     traffic: clampNumber(p.traffic, base.traffic, 0, 1), policeRaces: typeof p.policeRaces === "boolean" ? p.policeRaces : base.policeRaces,
-    quality: choice(p.quality, ["low", "medium", "high"] as const, base.quality),
+    quality: choice(p.quality, ["low", "medium", "high", "ultra"] as const, base.quality),
     master: clampNumber(p.master, base.master, 0, 1), music: clampNumber(p.music, base.music, 0, 1),
     sfx: clampNumber(p.sfx, base.sfx, 0, 1), shake: clampNumber(p.shake, base.shake, 0, 1.5),
   };

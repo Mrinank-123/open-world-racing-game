@@ -162,18 +162,27 @@ export function roadSegmentTex(asphalt: HTMLImageElement) {
 
 /** Plain 14 m wide two-way road, 16 m long, for the roads outside downtown. */
 export function laneTex(asphalt: HTMLImageElement) {
-  const W = 256, ppm = W / 14, H = Math.round(16 * ppm);
+  const W = 512, ppm = W / 14, H = Math.round(16 * ppm);
   const [c, ctx] = canvas2d(W, H);
   tileAsphalt(ctx, asphalt, W, H, 5 * ppm);
-  ctx.fillStyle = "rgba(218,220,213,0.76)";
-  ctx.fillRect(0.45 * ppm, 0, 0.16 * ppm, H);
-  ctx.fillRect(13.39 * ppm, 0, 0.16 * ppm, H);
-  ctx.fillStyle = "rgba(218,165,35,0.82)";
-  ctx.fillRect(6.76 * ppm, 0, 0.14 * ppm, H);
-  ctx.fillRect(7.1 * ppm, 0, 0.14 * ppm, H);
-  ctx.fillStyle = "rgba(218,220,213,0.62)";
-  for (const x of [3.43, 10.43]) ctx.fillRect(x * ppm, 2 * ppm, 0.13 * ppm, 4 * ppm);
-  speckle(ctx, W, H, 1800, rng(73), ["rgba(10,12,14,0.16)", "rgba(220,220,210,0.10)"], 2);
+  const rect = (x: number, y: number, w: number, h: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x * ppm, y * ppm, w * ppm, h * ppm);
+  };
+  // Continuous edge lines, a double centre line and separated lane dashes remain
+  // readable on the long ribbon roads as well as on the downtown grid.
+  rect(0.42, 0, 0.18, 16, "rgba(225,226,218,0.82)");
+  rect(13.40, 0, 0.18, 16, "rgba(225,226,218,0.82)");
+  rect(6.72, 0, 0.15, 16, "rgba(226,174,40,0.88)");
+  rect(7.13, 0, 0.15, 16, "rgba(226,174,40,0.88)");
+  for (const x of [3.43, 10.43]) {
+    for (let y = 1.2; y < 15; y += 4.2) rect(x, y, 0.15, 2.5, "rgba(225,226,218,0.72)");
+  }
+  // Rumble strips and a few worn patches make the bridge/highway cross-section legible.
+  for (const x of [0.72, 13.02]) for (let y = 0; y < 16; y += 0.42) rect(x, y, 0.22, 0.20, "rgba(35,37,40,0.24)");
+  speckle(ctx, W, H, 5200, rng(73), ["rgba(10,12,14,0.16)", "rgba(220,220,210,0.10)"], 2);
+  rect(4.8, 10.8, 1.3, 0.18, "rgba(20,22,24,0.22)");
+  rect(8.4, 5.1, 1.8, 0.15, "rgba(20,22,24,0.18)");
   return canvasTex(c);
 }
 
@@ -199,34 +208,31 @@ export function intersectionTex(asphalt: HTMLImageElement) {
 }
 
 export function sidewalkTex() {
-  const [c, ctx] = canvas2d(512, 512);
+  const S = 1024;
+  const [c, ctx] = canvas2d(S, S);
   const r = rng(3);
-  const tile = 512 / 4;
+  const tile = S / 4;
   for (let y = 0; y < 4; y++) {
     for (let x = 0; x < 4; x++) {
       const v = 138 + Math.floor(r() * 22);
       ctx.fillStyle = `rgb(${v},${v - 3},${v - 9})`;
       ctx.fillRect(x * tile, y * tile, tile, tile);
+      ctx.fillStyle = "rgba(255,255,245,0.10)";
+      ctx.fillRect(x * tile + 5, y * tile + 5, tile - 10, 3);
+      ctx.fillStyle = "rgba(45,42,38,0.12)";
+      ctx.fillRect(x * tile + 5, (y + 1) * tile - 8, tile - 10, 3);
     }
   }
-  speckle(ctx, 512, 512, 9000, r, ["rgba(60,55,50,0.25)", "rgba(230,225,215,0.18)"], 2);
+  speckle(ctx, S, S, 18000, r, ["rgba(60,55,50,0.25)", "rgba(230,225,215,0.18)"], 2);
   ctx.strokeStyle = "rgba(55,52,48,0.65)";
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 5;
   for (let i = 0; i <= 4; i++) {
-    ctx.beginPath();
-    ctx.moveTo(i * tile, 0);
-    ctx.lineTo(i * tile, 512);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, i * tile);
-    ctx.lineTo(512, i * tile);
-    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(i * tile, 0); ctx.lineTo(i * tile, S); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i * tile); ctx.lineTo(S, i * tile); ctx.stroke();
   }
-  for (let i = 0; i < 26; i++) {
+  for (let i = 0; i < 42; i++) {
     ctx.fillStyle = `rgba(50,45,40,${0.12 + r() * 0.2})`;
-    ctx.beginPath();
-    ctx.arc(r() * 512, r() * 512, 2 + r() * 5, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(r() * S, r() * S, 3 + r() * 8, 0, Math.PI * 2); ctx.fill();
   }
   return canvasTex(c);
 }
@@ -452,6 +458,22 @@ export function signAtlas() {
   return canvasTex(c);
 }
 
+export function industrialSignAtlas() {
+  const [c, ctx] = canvas2d(1024, 512);
+  const names = ["IRONSIDE FREIGHT", "DEPOT 04", "CARGO / 07", "FOUNDRY"];
+  const backgrounds = ["#1c2430", "#263b46", "#493126", "#29343b"];
+  const foregrounds = ["#ffb020", "#e8f0f2", "#ffd28a", "#d8e2e8"];
+  for (let i = 0; i < 4; i++) {
+    const x = (i % 2) * 512, y = Math.floor(i / 2) * 256;
+    ctx.fillStyle = backgrounds[i]; ctx.fillRect(x, y, 512, 256);
+    ctx.strokeStyle = foregrounds[i]; ctx.lineWidth = 8; ctx.strokeRect(x + 14, y + 14, 484, 228);
+    ctx.fillStyle = foregrounds[i]; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = "900 60px Arial, sans-serif";
+    ctx.fillText(names[i], x + 256, y + 132, 450);
+  }
+  return canvasTex(c);
+}
+
 export function billboardAtlas() {
   const [c, ctx] = canvas2d(1024, 1024);
   const ad = (i: number, a: string, b: string, title: string, sub: string, fg: string) => {
@@ -655,19 +677,26 @@ export function houseTextures() {
 
 /** Corrugated metal used by the existing warehouses, with real seams and ribs. */
 export function corrugatedTex() {
-  const [c, ctx] = canvas2d(256, 256);
+  const S = 512;
+  const [c, ctx] = canvas2d(S, S);
   const r = rng(53);
-  ctx.fillStyle = "#b8b8b8";
-  ctx.fillRect(0, 0, 256, 256);
-  for (let x = 0; x < 256; x += 16) {
-    const g = ctx.createLinearGradient(x, 0, x + 16, 0);
+  ctx.fillStyle = "#b8b8b8"; ctx.fillRect(0, 0, S, S);
+  for (let x = 0; x < S; x += 32) {
+    const g = ctx.createLinearGradient(x, 0, x + 32, 0);
     g.addColorStop(0, "#777777"); g.addColorStop(0.28, "#d8d8d8");
     g.addColorStop(0.62, "#bcbcbc"); g.addColorStop(1, "#696969");
-    ctx.fillStyle = g; ctx.fillRect(x, 0, 16, 256);
+    ctx.fillStyle = g; ctx.fillRect(x, 0, 32, S);
   }
   ctx.fillStyle = "rgba(30,30,30,0.28)";
-  for (let y = 0; y < 256; y += 64) ctx.fillRect(0, y, 256, 2);
-  speckle(ctx, 256, 256, 1800, r, ["rgba(50,35,25,0.18)", "rgba(240,240,230,0.12)"], 2);
+  for (let y = 0; y < S; y += 128) ctx.fillRect(0, y, S, 3);
+  // Rust runs below fixings and panel joints, rather than a uniform metal tint.
+  for (let i = 0; i < 34; i++) {
+    const x = r() * S, y = r() * S, len = 12 + r() * 70;
+    const g = ctx.createLinearGradient(x, y, x, y + len);
+    g.addColorStop(0, "rgba(91,52,30,0.30)"); g.addColorStop(1, "rgba(91,52,30,0)");
+    ctx.fillStyle = g; ctx.fillRect(x, y, 2 + r() * 5, len);
+  }
+  speckle(ctx, S, S, 5200, r, ["rgba(50,35,25,0.18)", "rgba(240,240,230,0.12)"], 2);
   const t = canvasTex(c);
   t.repeat.set(3, 2);
   return t;

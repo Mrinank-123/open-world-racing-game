@@ -59,7 +59,10 @@ uniform vec3 uSunDir, uSunColor, uHorizon, uZenith, uDeep, uFog;
 varying vec3 vW;
 void wave(vec2 p, vec2 dir, float k, float spd, float amp, inout vec2 g){ g += dir * k * amp * cos(dot(p, dir) * k + uTime * spd); }
 void main(){
-  vec2 p = vW.xz; vec2 g = vec2(0.0);
+  vec2 p = vW.xz;
+  // The ocean sits just below the sand and grass. Depth testing therefore
+  // keeps Pelican Key dry without masking holes into the bridge channels.
+  vec2 g = vec2(0.0);
   wave(p, vec2(1.0,0.2), 0.11, 1.1, 0.3, g);
   wave(p, vec2(-0.4,0.92), 0.23, 1.6, 0.15, g);
   wave(p, vec2(0.7,-0.71), 0.53, 2.3, 0.065, g);
@@ -72,10 +75,17 @@ void main(){
   float fres = 0.03 + 0.97 * pow(1.0 - max(dot(n, V), 0.0), 4.0);
   vec3 R = reflect(-V, n);
   vec3 sky = mix(uHorizon, uZenith, clamp(R.y * 1.7, 0.0, 1.0));
-  vec3 col = mix(uDeep, sky, fres);
+  vec3 col = mix(uDeep, sky, fres * 0.78);
   col += uSunColor * pow(max(dot(R, uSunDir), 0.0), 180.0) * 2.5;
   float edge = vW.x - uShore - sin(vW.z * 0.11 + uTime * 0.9) * 2.2 - sin(vW.z * 0.37 - uTime) * 0.8;
   float foam = smoothstep(5.0, 0.0, edge) * (0.55 + 0.45 * sin(vW.z * 1.9 + uTime * 2.0 + edge * 2.0));
+  // Foam follows the visible rectangular beach as well as the mainland shore.
+  // It is only evaluated outside the island, so it never paints a line inland.
+  vec2 keyD = abs(vec2(p.x - 575.0, p.y)) - vec2(130.0, 235.0);
+  float keyOutside = max(keyD.x, keyD.y);
+  float keyDistance = length(max(keyD, vec2(0.0)));
+  float keyFoam = step(0.0, keyOutside) * smoothstep(5.0, 0.0, keyDistance);
+  foam = max(foam, keyFoam * (0.55 + 0.25 * sin(p.y * 1.7 + uTime * 1.8)));
   col = mix(col, vec3(0.82, 0.88, 0.92) * (0.25 + length(uHorizon)), clamp(foam, 0.0, 1.0) * 0.7);
   col = mix(col, uFog, smoothstep(uFogNear, uFogFar, dist));
   gl_FragColor = vec4(col, 1.0);
@@ -182,11 +192,13 @@ export class City {
     facade("modern", img.modern, [[0.047, 0.17], [0.29, 0.413], [0.533, 0.655], [0.777, 0.9]], [[0.03, 0.18], [0.275, 0.43], [0.523, 0.678], [0.773, 0.928]], 104, 0.42, 0.62, 0.08);
     const shops = T.facadeTextures(img.shops, [[0.02, 0.23], [0.27, 0.483], [0.525, 0.733], [0.78, 0.987]], [[0.375, 0.84]], 105, 1);
     b.define("shops", glow(new THREE.MeshPhysicalMaterial({
-      map: shops.map, bumpMap: shops.map, bumpScale: 0.02, emissiveMap: shops.emissive, emissive: 0xffffff,
-      roughness: 0.32, metalness: 0.12, clearcoat: 0.25, clearcoatRoughness: 0.2, envMapIntensity: 1,
-    }), 0.12, 1.1));
+      map: shops.map, bumpMap: shops.map, bumpScale: 0.018, emissiveMap: shops.emissive, emissive: 0xffffff,
+      roughness: 0.24, metalness: 0.18, clearcoat: 0.48, clearcoatRoughness: 0.16, envMapIntensity: 1.25,
+    }), 0.01, 0.2));
     const signs = T.signAtlas();
     b.define("signs", glow(std({ map: signs, emissiveMap: signs, emissive: 0xffffff, roughness: 0.5 }), 0.08, 0.95), false);
+    const industrialSigns = T.industrialSignAtlas();
+    b.define("industrial-signs", glow(std({ map: industrialSigns, emissiveMap: industrialSigns, emissive: 0xffffff, roughness: 0.5, side: THREE.DoubleSide }), 0.04, 0.65), false, false);
     const ads = T.billboardAtlas();
     b.define("ads", glow(std({ map: ads, emissiveMap: ads, emissive: 0xffffff, roughness: 0.5 }), 0.15, 0.85), false);
     const roof = T.roofTex();
@@ -199,7 +211,7 @@ export class City {
     b.define("metal", std({ map: roof, bumpMap: roof, bumpScale: 0.008, vertexColors: true, roughness: 0.3, metalness: 0.78, envMapIntensity: 1.1 }));
     b.define("neon", new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), false, false);
     const ground = (key: string, p: THREE.MeshStandardMaterialParameters, wettable: boolean) => {
-      const detail: Record<string, number> = { lane: 0.004, trackroad: 0.035, terrain: 0.035, road: 0.004, cross: 0.005, walk: 0.018, paving: 0.014, lot: 0.004, grass: 0.035, dirt: 0.035, sand: 0.03, wood: 0.02 };
+      const detail: Record<string, number> = { lane: 0.004, trackroad: 0.035, terrain: 0.035, road: 0.004, "asphalt-detail": 0.006, cross: 0.005, walk: 0.018, paving: 0.014, lot: 0.004, grass: 0.035, dirt: 0.035, sand: 0.03, wood: 0.02 };
       if (p.map && detail[key]) { p.bumpMap = p.map; p.bumpScale = detail[key]; }
       p.envMapIntensity = wettable ? 0.8 : 0.45;
       const m = std(p);
@@ -209,7 +221,9 @@ export class City {
     ground("lane", { map: T.laneTex(img.asphalt), roughness: 0.76, side: THREE.DoubleSide }, true);
     ground("trackroad", { map: dirt, color: 0xb89a74, roughness: 1, side: THREE.DoubleSide }, false);
     ground("terrain", { map: grass, vertexColors: true, roughness: 1 }, false);
-    ground("road", { map: T.roadSegmentTex(img.asphalt), roughness: 0.74 }, true);
+    const roadTexture = T.roadSegmentTex(img.asphalt);
+    ground("road", { map: roadTexture, roughness: 0.74 }, true);
+    ground("asphalt-detail", { map: roadTexture, vertexColors: true, roughness: 0.9 }, true);
     ground("cross", { map: T.intersectionTex(img.asphalt), roughness: 0.76 }, true);
     ground("walk", { map: walk, vertexColors: true, roughness: 0.82 }, true);
     ground("paving", { map: T.pavingTex(), roughness: 0.68 }, true);
@@ -236,6 +250,14 @@ export class City {
   }
 
   // ------------------------------------------------------------------ roads
+  private curbLine(x: number, z: number, length: number, axis: "x" | "z") {
+    const b = this.batch, horizontal = axis === "x";
+    b.add("walk", box(horizontal ? length : 0.24, 0.20, horizontal ? 0.24 : length), x, 0.10, z, 0, 0xc2beb6);
+    for (let d = -length / 2 + 2; d < length / 2; d += 4) {
+      b.add("solid", box(horizontal ? 0.045 : 0.26, 0.215, horizontal ? 0.26 : 0.045), x + (horizontal ? d : 0), 0.105, z + (horizontal ? 0 : d), 0, 0x77736c);
+    }
+  }
+
   private roads() {
     const b = this.batch;
     const seg = planeGeo(14, 50, 14, 50);
@@ -252,8 +274,8 @@ export class City {
     for (const s of [-1, 1]) {
       b.add("walk", planeGeo(4, len, 4), s * (HALF + 9), 0.14, 0);
       b.add("walk", planeGeo(len - 8, 4, 4), 0, 0.14, s * (HALF + 9));
-      b.add("walk", box(0.16, 0.15, len - 8), s * (HALF + 7), 0.07, 0, 0, 0xb6b2aa);
-      b.add("walk", box(len - 8, 0.15, 0.16), 0, 0.07, s * (HALF + 7), 0, 0xb6b2aa);
+      this.curbLine(s * (HALF + 7), 0, len - 8, "z");
+      this.curbLine(0, s * (HALF + 7), len - 8, "x");
     }
   }
 
@@ -265,8 +287,8 @@ export class City {
     const b = this.batch;
     b.add("walk", planeGeo(50, 50, 4), cx, 0.14, cz);
     for (const s of [-1, 1]) {
-      b.add("walk", box(0.16, 0.15, 50), cx + s * 25, 0.07, cz, 0, 0xbab6ad);
-      b.add("walk", box(50, 0.15, 0.16), cx, 0.07, cz + s * 25, 0, 0xbab6ad);
+      this.curbLine(cx + s * 25, cz, 50, "z");
+      this.curbLine(cx, cz + s * 25, 50, "x");
     }
     if (type !== "Z" && type !== "S" && type !== "R" && type !== "C") {
       this.person("loop", cx, cz, { w: 44.6, d: 44.6 });
@@ -306,6 +328,7 @@ export class City {
 
   shopRing(x: number, z: number, w: number, d: number, r: () => number, face: [number, number]) {
     const m = new MeshData();
+    const detail = T.rng(Math.round((x + 4000) * 61 + (z + 4000) * 29));
     const hw = w / 2 + 0.15, hd = d / 2 + 0.15, h = 4.2;
     type P = [number, number, number];
     const faces: { a: P; b: P; len: number; n: [number, number]; yaw: number }[] = [
@@ -323,11 +346,32 @@ export class City {
       if (!street) continue;
       const sw = f.len / count;
       for (let k = 0; k < count; k++) {
-        if (r() > 0.62) continue;
         const t = (k + 0.5) / count;
         const sx = f.a[0] + (f.b[0] - f.a[0]) * t + f.n[0] * 0.16;
         const sz = f.a[2] + (f.b[2] - f.a[2]) * t + f.n[1] * 0.16;
-        this.batch.add("signs", this.atlasPlane(sw * 0.86, sw * 0.215, Math.floor(r() * 16)), x + sx, 0.16 + 3.72, z + sz, f.yaw);
+        const edge = (u: number) => {
+          const px = f.a[0] + (f.b[0] - f.a[0]) * u + f.n[0] * 0.08;
+          const pz = f.a[2] + (f.b[2] - f.a[2]) * u + f.n[1] * 0.08;
+          this.batch.add("metal", box(0.1, 4.0, 0.18), x + px, 2.16, z + pz, f.yaw, 0x26333b);
+        };
+        edge(k / count);
+        if (k === count - 1) edge(1);
+        for (const y of [0.3, 4.05]) this.batch.add("metal", box(sw, 0.1, 0.18), x + sx, y, z + sz, f.yaw, 0x26333b);
+        if (k % 3 !== 0) {
+          const awning = [0x8a3038, 0x1f5b68, 0x6b4a2c, 0x315c46][k % 4];
+          this.batch.add("solid", box(sw * 0.88, 0.16, 0.85), x + sx + f.n[0] * 0.34, 3.25, z + sz + f.n[1] * 0.34, f.yaw, awning);
+          this.batch.add("metal", box(sw * 0.9, 0.07, 0.08), x + sx + f.n[0] * 0.76, 3.15, z + sz + f.n[1] * 0.76, f.yaw, 0xb8c0c4);
+          // Striped canvas, brackets and a door pull make each shopfront
+          // legible from the pavement without adding draw calls.
+          const lx = Math.cos(f.yaw), lz = -Math.sin(f.yaw);
+          for (let stripe = 0; stripe < 7; stripe++) {
+            const along = (stripe / 6 - 0.5) * sw * 0.82;
+            this.batch.add("solid", box(sw * 0.88 / 7, 0.17, 0.86), x + sx + f.n[0] * 0.34 + lx * along, 3.25, z + sz + f.n[1] * 0.34 + lz * along, f.yaw, stripe % 2 ? 0xe8dcc4 : awning);
+          }
+          for (const side of [-1, 1]) this.batch.add("metal", box(0.055, 0.62, 0.055), x + sx + f.n[0] * 0.58 + lx * side * sw * 0.39, 2.91, z + sz + f.n[1] * 0.58 + lz * side * sw * 0.39, f.yaw, 0x4a555c);
+          if (detail() < 0.7) this.batch.add("metal", box(0.045, 0.28, 0.045), x + sx + f.n[0] * 0.22 + lx * sw * 0.28, 1.12, z + sz + f.n[1] * 0.22 + lz * sw * 0.28, f.yaw, 0xd0d5d8);
+        }
+        if (r() <= 0.62) this.batch.add("signs", this.atlasPlane(sw * 0.86, sw * 0.215, Math.floor(r() * 16)), x + sx, 0.16 + 3.72, z + sz, f.yaw);
       }
     }
     this.batch.add("shops", m.build(), x, 0.16, z);
@@ -950,7 +994,9 @@ export class City {
     b.add("grass", planeGeo(east - west, 1500, 9), (west + east) / 2, -0.08, 418);
     b.add("sand", planeGeo(44, 1100, 6), HALF + 30, -0.06, 0);
     const ocean = new THREE.Mesh(new THREE.PlaneGeometry(1600, 2800).rotateX(-Math.PI / 2), this.water);
-    ocean.position.set(HALF + 852, -0.09, 0);
+    // Just below the sand and grass keeps the island dry while leaving the
+    // bridge channels and the open sea visible. No gameplay heights change.
+    ocean.position.set(HALF + 852, -0.04, 0);
     this.group.add(ocean);
     // promenade palms
     const bridge = (z: number) => Math.abs(Math.abs(z) - 192) < 14;
@@ -1243,7 +1289,7 @@ export class City {
     (u.uSunColor.value as THREE.Color).copy(atmos.sun.color).multiplyScalar(atmos.sun.intensity * 0.35);
     (u.uHorizon.value as THREE.Color).copy(atmos.horizon);
     (u.uZenith.value as THREE.Color).copy(atmos.zenith);
-    (u.uDeep.value as THREE.Color).set(0x07364f).multiplyScalar(1 - atmos.night * 0.85);
+    (u.uDeep.value as THREE.Color).set(0x0b5870).multiplyScalar(1 - atmos.night * 0.82);
     (u.uFog.value as THREE.Color).copy(fog.color);
     u.uFogNear.value = fog.near;
     u.uFogFar.value = fog.far * 1.3;

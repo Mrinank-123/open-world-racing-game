@@ -5,7 +5,7 @@ import { City, MAP, lineAt } from "./city";
 import { CARS, CarFactory } from "./vehicles";
 import { People, type Threat } from "./people";
 import { Wildlife } from "./life";
-import { Particles, SkidMarks } from "./effects";
+import { Particles, SkidMarks, SpeedLines } from "./effects";
 import { Traffic } from "./traffic";
 import { Police } from "./police";
 import { Player, type DriveEvents } from "./player";
@@ -87,6 +87,7 @@ export class Game {
   private wildlife: Wildlife;
   private particles: Particles;
   private skids: SkidMarks;
+  private speedLines: SpeedLines;
   private traffic: Traffic;
   private police: Police;
   private player: Player;
@@ -208,6 +209,8 @@ export class Game {
     this.wildlife = new Wildlife(this.city.pigeonSpots, this.scene);
     this.particles = new Particles(this.scene);
     this.skids = new SkidMarks(this.scene);
+    this.scene.add(this.camera);
+    this.speedLines = new SpeedLines(this.camera);
     this.traffic = new Traffic(this.factory, this.city, this.scene);
     this.police = new Police(this.factory, this.city, this.people, this.particles, this.scene, {
       radio: (who, text) => this.say(who, text),
@@ -572,7 +575,7 @@ export class Game {
     const appearanceChanged = JSON.stringify(appearanceFromSettings(prev)) !== JSON.stringify(appearanceFromSettings(s));
     this.settings = { ...s, upgrades };
     this.audio.setVolumes(s.master, s.music, s.sfx);
-    this.traffic.view = s.quality === "high" ? 250 : s.quality === "medium" ? 180 : 120;
+    this.traffic.view = s.quality === "ultra" ? 320 : s.quality === "high" ? 250 : s.quality === "medium" ? 180 : 120;
     this.traffic.setQuality(s.quality);
     if (force || prev.quality !== s.quality) this.applyQuality();
     if (force || prev.timeOfDay !== s.timeOfDay || prev.weather !== s.weather) this.applyEnvironment();
@@ -595,10 +598,12 @@ export class Game {
 
   private applyQuality() {
     const q = this.settings.quality;
+    this.particles.setQuality(q);
+    this.renderer.shadowMap.type = q === "medium" ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     const dpr = window.devicePixelRatio || 1;
-    this.maxPixelRatio = q === "high" ? Math.min(dpr, 1.6) : q === "medium" ? Math.min(dpr, 1.15) : Math.min(dpr, 1) * 0.85;
+    this.maxPixelRatio = q === "ultra" ? Math.min(dpr, 2) : q === "high" ? Math.min(dpr, 1.6) : q === "medium" ? Math.min(dpr, 1.15) : Math.min(dpr, 1) * 0.85;
     this.pixelRatio = this.maxPixelRatio;
-    const shadow = q === "high" ? 2048 : q === "medium" ? 1024 : 0;
+    const shadow = q === "ultra" ? 4096 : q === "high" ? 2048 : q === "medium" ? 1024 : 0;
     this.renderer.shadowMap.enabled = shadow > 0;
     this.atmos.setShadows(shadow);
     for (const l of [...this.lampLights, ...this.sirenLights]) {
@@ -610,6 +615,9 @@ export class Game {
     this.resize();
     if (q !== "low") {
       this.post = new PostFX(this.renderer, this.scene, this.camera);
+      // Medium keeps the restrained grade and FXAA; bloom is a High/Ultra
+      // decision, not a cosmetic label on an otherwise identical pipeline.
+      this.post.bloom.enabled = q === "high" || q === "ultra";
       this.resize();
     }
     applyMaterialQuality(this.scene, q);
@@ -1982,6 +1990,13 @@ export class Game {
         }
       }
     }
+    // A restrained exhaust trail responds to throttle and nitro without
+    // changing the vehicle's acceleration or nitro specification.
+    if (input.throttle && Math.random() < dt * 13) {
+      const side = Math.random() < 0.5 ? -0.45 : 0.45;
+      this.particles.emit("exhaust", p.x - fx * 2.3 + rx * side, p.y + 0.34, p.z - fz * 2.3 + rz * side, -fx * 1.4 + p.vx * 0.08, 0.45, -fz * 1.4 + p.vz * 0.08, 0.65);
+    }
+    if (p.nitroOn && Math.random() < dt * 24) this.particles.emit("flame", p.x - fx * 2.42, p.y + 0.4, p.z - fz * 2.42, p.vx * 0.94, 0.1, p.vz * 0.94, 0.8);
     if (!skidding || p.offroad) this.skids.lift();
     if (p.health < 45 && Math.random() < dt * (45 - p.health) * 0.35) this.particles.emit("smoke", p.x + fx * 1.7, p.y + 1, p.z + fz * 1.7, p.vx * 0.4, 1.2, p.vz * 0.4, 0.7);
   }
@@ -2098,7 +2113,7 @@ export class Game {
     this.city.update(dt, this.atmos, this.scene.fog as THREE.Fog);
     if ((this.cullT -= dt) <= 0) {
       this.cullT = 0.4;
-      const far = this.settings.quality === "high" ? 640 : this.settings.quality === "medium" ? 520 : 380;
+      const far = this.settings.quality === "ultra" ? 760 : this.settings.quality === "high" ? 640 : this.settings.quality === "medium" ? 520 : 380;
       this.city.cull(this.camera.position.x, this.camera.position.z, Math.min(far, (this.scene.fog as THREE.Fog).far + 40));
     }
     for (const c of this.city.chimneys) {
@@ -2375,6 +2390,9 @@ export class Game {
 
   // ------------------------------------------------------------------ rendering
   private render(raw: number) {
+    const q = this.settings.quality;
+    this.speedLines.update(raw, this.player.speed, this.player.nitroOn,
+      !this.showroomActive && !this.photo && this.phase !== "menu" && this.phase !== "over" && (q === "high" || q === "ultra"));
     if (this.showroomActive) {
       this.renderer.render(this.showroom.scene, this.camera);
       return;
@@ -2389,8 +2407,8 @@ export class Game {
     const low = playing && this.player.health < 28 ? 0.3 + Math.sin(this.time * 6) * 0.12 : 0;
     u.uDamage.value = Math.min(1, this.dmgFlash + low);
     u.uCool.value = this.atmos.night;
-    this.post.bloom.strength = this.atmos.bloom;
-    this.post.bloom.threshold = 1.05 - this.atmos.night * 0.18;
+    this.post.bloom.strength = this.atmos.bloom * (this.atmos.night > 0.5 ? 1 : 0.7);
+    this.post.bloom.threshold = 1.2 - this.atmos.night * 0.25;
     this.post.render(raw);
   }
 
@@ -2773,6 +2791,7 @@ export class Game {
     this.post?.dispose();
     this.post = null;
     this.atmos.dispose();
+    this.speedLines.dispose();
     // Collect the live scene before subsystem cleanup removes individual models.
     // This catches invisible traffic, race scenery and crew tags as well as static batches.
     disposeObjectTree(this.scene);

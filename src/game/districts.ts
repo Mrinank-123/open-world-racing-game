@@ -2,11 +2,12 @@
 import * as THREE from "three";
 import type { City } from "./city";
 import { MeshData, box, cyl, facadeGeo, gableRoof, planeGeo } from "./geo";
-import { CORE_HALF, WORLD, terrainHeight, type Edge } from "./roads";
+import { CORE_HALF, WORLD, terrainHeight, type Edge, type RoadPoint } from "./roads";
 import { rng, textSign } from "./textures";
 import type { BodyStyle } from "./types";
 
 type R = () => number;
+type P = [number, number, number];
 const PAINT = [0x8a1f2b, 0x1f3a6e, 0xd9dde3, 0x20242b, 0x3f6e4a, 0xc7a24a, 0x6a7078];
 const pick = <T,>(r: R, a: T[]) => a[Math.floor(r() * a.length)];
 
@@ -33,6 +34,12 @@ function sign(city: City, text: string, bg: string, fg: string, x: number, y: nu
   city.group.add(m);
 }
 
+function industrialSign(city: City, index: number, x: number, y: number, z: number, ry: number, w: number) {
+  const g = new THREE.PlaneGeometry(w, w * 0.19), uv = g.attributes.uv;
+  for (let k = 0; k < uv.count; k++) uv.setXY(k, (index % 2) * 0.5 + uv.getX(k) * 0.5, 1 - (Math.floor(index / 2) + 1) * 0.5 + uv.getY(k) * 0.5);
+  city.batch.add("industrial-signs", g, x, y, z, ry);
+}
+
 // ------------------------------------------------------------------ road surfaces, bridges, rails
 function ribbon(city: City, e: Edge) {
   const b = city.batch;
@@ -57,6 +64,75 @@ function ribbon(city: City, e: Edge) {
       );
     }
     b.add(key, m.build(), o.x, 0, o.z);
+  }
+}
+
+/** Raised walkways beside the existing road ribbons; junction mouths stay open. */
+function roadside(city: City, e: Edge) {
+  if (e.core || (e.kind !== "street" && e.kind !== "industrial")) return;
+  const b = city.batch, net = city.net, CHUNK = 28;
+  for (let start = 0; start + 1 < e.pts.length; start += CHUNK) {
+    const o = e.pts[start], m = new MeshData();
+    for (let i = start; i < Math.min(start + CHUNK, e.pts.length - 1); i++) {
+      const p = e.pts[i], q = e.pts[i + 1];
+      const unit = (k: number): [number, number] => {
+        const a = e.pts[Math.max(0, k - 1)], c = e.pts[Math.min(e.pts.length - 1, k + 1)];
+        const l = Math.hypot(c.x - a.x, c.z - a.z) || 1;
+        return [-(c.z - a.z) / l, (c.x - a.x) / l];
+      };
+      const [ux, uz] = unit(i), [vx, vz] = unit(i + 1);
+      for (const sign of [-1, 1] as const) {
+        const mx = (p.x + q.x) / 2 + (ux + vx) * 0.5 * sign * (e.half + 1.5);
+        const mz = (p.z + q.z) / 2 + (uz + vz) * 0.5 * sign * (e.half + 1.5);
+        if (net.under(mx, mz, 0.25)) continue;
+        const point = (r: RoadPoint, x: number, z: number, offset: number): P =>
+          [r.x - o.x + x * sign * offset, r.y + 0.14, r.z - o.z + z * sign * offset];
+        const a = point(p, ux, uz, e.half + 0.3), bb = point(p, ux, uz, e.half + 2.8);
+        const c = point(q, vx, vz, e.half + 2.8), d = point(q, vx, vz, e.half + 0.3);
+        const ua: [number, number] = [0, p.s / 4], ub: [number, number] = [1, p.s / 4];
+        const uc: [number, number] = [1, q.s / 4], ud: [number, number] = [0, q.s / 4];
+        if (sign > 0) m.quad(a, bb, c, d, ua, ub, uc, ud);
+        else m.quad(d, c, bb, a, ud, uc, ub, ua);
+        const len = Math.hypot(q.x - p.x, q.z - p.z);
+        const cx = (p.x + q.x) / 2 + (ux + vx) * 0.5 * sign * (e.half + 0.12);
+        const cz = (p.z + q.z) / 2 + (uz + vz) * 0.5 * sign * (e.half + 0.12);
+        b.add("solid", box(0.22, 0.20, len + 0.08, 0, 0, 0, 0, -Math.atan2(q.y - p.y, len)), cx, (p.y + q.y) / 2 + 0.10, cz, Math.atan2(q.x - p.x, q.z - p.z), 0xbdb8ae);
+      }
+    }
+    if (m.pos.length) b.add("walk", m.build(), o.x, 0, o.z);
+  }
+}
+
+/** Bridge-specific structure, kept separate from the shared road ribbon. */
+function bridgeDetails(city: City, e: Edge) {
+  if (e.kind !== "bridge") return;
+  const b = city.batch, net = city.net, step = 8;
+  for (let s = 12; s < e.len - 12; s += step) {
+    const p = net.at(e, s), q = net.at(e, Math.min(e.len, s + step)), m = net.at(e, Math.min(e.len, s + step / 2));
+    const flat = Math.hypot(q.x - p.x, q.z - p.z), len = Math.hypot(flat, q.y - p.y);
+    const slope = -Math.atan2(q.y - p.y, flat), yaw = m.yaw;
+    for (const side of [-1, 1] as const) {
+      const off = (e.half + 0.65) * side;
+      const x = m.x + Math.cos(yaw) * off, z = m.z - Math.sin(yaw) * off;
+      if (net.under(x, z, -0.2)) continue;
+      b.add("walk", box(1.1, 0.16, len + 0.12, 0, 0, 0, 0, slope), x, m.y + 0.16, z, yaw, 0xb8b4ac);
+      b.add("solid", box(0.22, 0.32, len + 0.12, 0, 0, 0, 0, slope), x + Math.cos(yaw) * side * 0.58, m.y + 0.30, z - Math.sin(yaw) * side * 0.58, yaw, 0xc8c3b9);
+      b.add("metal", box(0.18, 0.65, len + 0.12, 0, 0, 0, 0, slope), x - Math.cos(yaw) * side * 0.48, m.y - 0.43, z + Math.sin(yaw) * side * 0.48, yaw, 0x56636e);
+    }
+    b.add("solid", box(e.half * 2 + 1.2, 0.32, 0.35), m.x, m.y - 0.62, m.z, yaw, 0x69747d);
+    if (Math.round(s / step) % 2 === 0) b.add("solid", box(e.half * 2 - 0.4, 0.012, 0.08), m.x, m.y + 0.075, m.z, yaw, 0x596168);
+    if (Math.round(s / step) % 3 === 0) for (const side of [-1, 1] as const) {
+      const off = (e.half + 1.0) * side, x = m.x + Math.cos(yaw) * off, z = m.z - Math.sin(yaw) * off;
+      b.add("metal", cyl(0.07, 0.11, 5.5, 8), x, m.y + 2.75, z, 0, 0x39434c);
+      b.add("metal", box(1.4, 0.10, 0.10), x - Math.cos(yaw) * side * 0.6, m.y + 5.4, z + Math.sin(yaw) * side * 0.6, yaw, 0x39434c);
+      b.add("neon", new THREE.SphereGeometry(0.16, 6, 4), x - Math.cos(yaw) * side * 1.15, m.y + 5.32, z + Math.sin(yaw) * side * 1.15, 0, 0xffe0a0);
+    }
+    if (m.y > 2 && Math.round(s / step) % 4 === 0) for (const side of [-1, 1] as const) {
+      const off = (e.half + 1.4) * side, x = m.x + Math.cos(yaw) * off, z = m.z - Math.sin(yaw) * off;
+      const ground = terrainHeight(x, z), h = Math.max(2, m.y - ground + 1);
+      b.add("solid", cyl(0.65, 1.0, h, 10), x, ground + h / 2, z, 0, 0x8d9295);
+      b.add("solid", box(2.2, 0.45, 2.2), x, m.y - 0.75, z, yaw, 0x737d84);
+    }
   }
 }
 
@@ -98,6 +174,8 @@ function roads(city: City) {
   for (const e of net.edges) {
     if (e.core) continue;
     ribbon(city, e);
+    roadside(city, e);
+    bridgeDetails(city, e);
     rails(city, e);
     if (e.kind === "mountain" || e.kind === "track" || e.kind === "bridge") continue;
     for (let s = 34; s < e.len - 24; s += 62) {
@@ -180,6 +258,37 @@ function warehouse(city: City, r: R, x: number, z: number, w: number, d: number)
   }
   const vent = Math.abs(Math.sin(x * 3.7 + z * 8.1)) % 1;
   b.add("metal", box(1.8, 0.8, 1.4), x + (vent - 0.5) * w * 0.45, h + 2.45, z, 0, 0x8e969c);
+  const detail = rng(Math.round((x + 1000) * 73 + (z + 1000) * 31));
+  // Loading canopies and pipe runs make every warehouse frontage read at street level.
+  for (const side of [-1, 1] as const) {
+    const faceZ = z + side * (d / 2 + 0.06), faceX = x + side * (w / 2 + 0.06);
+    for (let k = -w / 2 + 4; k < w / 2 - 3; k += 7) {
+      if (Math.round(k * 3 + side) % 3 !== 0) continue;
+      b.add("metal", box(4.6, 0.16, 1.8), x + k, 4.72, faceZ + side * 0.9, 0, 0x59636b);
+      for (const dx of [-1.8, 1.8]) b.add("metal", box(0.10, 2.6, 0.10), x + k + dx, 3.42, faceZ + side * 1.65, 0, 0x707b82);
+      b.add("neon", box(3.8, 0.06, 0.08), x + k, 4.60, faceZ + side * 1.72, 0, 0xffd28a);
+    }
+    for (let k = -d / 2 + 4; k < d / 2 - 3; k += 8) {
+      if (Math.round(k * 2 + side) % 3 !== 0) continue;
+      b.add("metal", box(1.8, 0.16, 4.6), faceX + side * 0.9, 4.72, z + k, 0, 0x59636b);
+      for (const dz of [-1.8, 1.8]) b.add("metal", box(0.10, 2.6, 0.10), faceX + side * 1.65, 3.42, z + k + dz, 0, 0x707b82);
+      b.add("neon", box(0.08, 0.06, 3.8), faceX + side * 1.72, 4.60, z + k, 0, 0xffd28a);
+    }
+    b.add("metal", box(w * 0.82, 0.12, 0.12), x, 5.55, faceZ + side * 0.16, 0, 0x8a6a52);
+    for (let k = -w * 0.36; k < w * 0.36; k += 8) b.add("metal", box(0.10, 0.42, 0.18), x + k, 5.35, faceZ + side * 0.12, 0, 0x59636b);
+    b.add("metal", box(0.12, 0.12, d * 0.82), faceX + side * 0.16, 5.55, z, 0, 0x8a6a52);
+    for (let k = -d * 0.36; k < d * 0.36; k += 8) b.add("metal", box(0.18, 0.42, 0.10), faceX + side * 0.12, 5.35, z + k, 0, 0x59636b);
+  }
+  const label = Math.abs(Math.round(x * 3 + z * 7)) % 4, signY = Math.min(5.9, h - 1.5);
+  const frontWidth = Math.min(13, w * 0.32), sideWidth = Math.min(13, d * 0.32);
+  if (frontWidth > 4) for (const side of [-1, 1] as const) industrialSign(city, label, x, signY, z + side * (d / 2 + 0.22), side > 0 ? 0 : Math.PI, frontWidth);
+  if (sideWidth > 4) for (const side of [-1, 1] as const) industrialSign(city, label, x + side * (w / 2 + 0.22), signY, z, side > 0 ? Math.PI / 2 : -Math.PI / 2, sideWidth);
+  for (let i = 0; i < 3; i++) {
+    const hx = x + (detail() - 0.5) * Math.max(0, w - 8), hz = z + (detail() - 0.5) * Math.max(0, d - 6);
+    b.add("metal", box(2.4, 0.65, 1.8), hx, h + 2.35, hz, 0, 0x9aa4aa);
+    b.add("metal", cyl(0.55, 0.55, 0.12, 12), hx, h + 2.72, hz, 0, 0x59636b);
+    if (i === 0) b.add("metal", box(2.8, 0.10, 1.2), x - w * 0.22, h + 2.28, z + d * 0.18, 0, 0x7fa4b5);
+  }
   solid(city, x, z, w, d, h + 2, "#8d7a68");
 }
 
@@ -187,7 +296,14 @@ function containers(city: City, r: R, x: number, z: number) {
   const b = city.batch;
   for (let row = 0; row < 3; row++) {
     const n = 1 + Math.floor(r() * 3);
-    for (let k = 0; k < n; k++) b.add("metal", box(6.2, 2.5, 2.5), x + (r() - 0.5) * 0.4, 1.3 + k * 2.55, z + row * 3, 0, pick(r, [0xb8402f, 0x2a6aa8, 0x3d8a52, 0xd29a2e, 0x6b6f76]));
+    for (let k = 0; k < n; k++) {
+      const cx = x + (r() - 0.5) * 0.4, cz = z + row * 3;
+      const color = pick(r, [0xb8402f, 0x2a6aa8, 0x3d8a52, 0xd29a2e, 0x6b6f76]);
+      b.add("metal", box(6.2, 2.5, 2.5), cx, 1.3 + k * 2.55, cz, 0, color);
+      for (let rib = -2.7; rib <= 2.7; rib += 0.55) for (const side of [-1, 1] as const) {
+        b.add("metal", box(0.12, 2.35, 0.06), cx + rib, 1.3 + k * 2.55, cz + side * 1.27, 0, color);
+      }
+    }
   }
   solid(city, x, z + 3, 6.2, 8.6, 5, "#a0644a");
 }
@@ -200,6 +316,17 @@ function industrial(city: City) {
       const x0 = xs[i] + 16, x1 = xs[i + 1] - 16, z0 = zs[j] + 16, z1 = zs[j + 1] - 16;
       const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, w = x1 - x0, d = z1 - z0;
       b.add(r() < 0.5 ? "dirt" : "paving", planeGeo(w + 12, d + 12, 8), cx, 0.02, cz);
+      // Painted yard lanes and a simple perimeter rail give each block a working-district identity.
+      for (let k = -w / 2 + 5; k < w / 2 - 5; k += 8) {
+        b.add("solid", box(4.2, 0.025, 0.12), cx + k, 0.055, z0 + 4, 0, 0xd6b44a);
+        b.add("solid", box(4.2, 0.025, 0.12), cx + k, 0.055, z1 - 4, 0, 0xd6b44a);
+      }
+      for (let k = -d / 2 + 5; k < d / 2 - 5; k += 8) {
+        b.add("solid", box(0.12, 0.025, 4.2), x0 + 4, 0.055, cz + k, 0, 0xd6b44a);
+        b.add("solid", box(0.12, 0.025, 4.2), x1 - 4, 0.055, cz + k, 0, 0xd6b44a);
+      }
+      for (let k = -w / 2 + 3; k < w / 2 - 3; k += 6) b.add("metal", box(0.10, 1.1, 0.10), cx + k, 0.55, z0 + 2, 0, 0x707b82);
+      b.add("metal", box(w - 4, 0.10, 0.10), cx, 1.0, z0 + 2, 0, 0x8a959c);
       for (let a = 0; a < 2; a++) {
         for (let c = 0; c < 2; c++) {
           const x = x0 + (w / 4) * (1 + 2 * a), z = z0 + (d / 4) * (1 + 2 * c);

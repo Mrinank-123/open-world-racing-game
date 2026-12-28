@@ -21,15 +21,18 @@ export function applyMaterialQuality(root: THREE.Object3D, quality: Quality) {
       }
       standard.bumpMap = quality === "low" ? null : data.fcBumpMap as THREE.Texture | null;
       standard.bumpScale = quality === "low" ? 0 : data.fcBumpScale as number;
-      standard.normalMap = quality === "low" ? null : data.fcNormalMap as THREE.Texture | null;
+      // Medium keeps inexpensive bump detail; normal-mapped surface relief is
+      // reserved for High and Ultra.
+      standard.normalMap = quality === "low" || quality === "medium" ? null : data.fcNormalMap as THREE.Texture | null;
       const physical = m as THREE.MeshPhysicalMaterial;
       if (physical.isMeshPhysicalMaterial) {
         if (!("fcClearcoat" in data)) {
           data.fcClearcoat = physical.clearcoat;
           data.fcClearcoatRoughness = physical.clearcoatRoughness;
         }
-        physical.clearcoat = quality === "low" ? 0 : data.fcClearcoat as number;
-        physical.clearcoatRoughness = quality === "low" ? 0.2 : data.fcClearcoatRoughness as number;
+        const coat = data.fcClearcoat as number;
+        physical.clearcoat = quality === "low" ? 0 : quality === "medium" ? coat * 0.65 : coat;
+        physical.clearcoatRoughness = quality === "low" ? 0.2 : quality === "medium" ? Math.min(0.5, (data.fcClearcoatRoughness as number) + 0.08) : data.fcClearcoatRoughness as number;
       }
       m.needsUpdate = true;
     }

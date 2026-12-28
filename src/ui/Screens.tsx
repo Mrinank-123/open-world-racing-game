@@ -153,7 +153,7 @@ export function Pause({ settings, onChange, online, onResume, onRestart, onMenu 
 }) {
   const cycle = <T,>(list: readonly T[], v: T) => list[(list.indexOf(v) + 1) % list.length];
   const toggles: [string, string, () => void][] = [
-    ["Graphics", settings.quality, () => onChange({ ...settings, quality: cycle(["low", "medium", "high"] as const, settings.quality) })],
+    ["Graphics", settings.quality, () => onChange({ ...settings, quality: cycle(["low", "medium", "high", "ultra"] as const, settings.quality) })],
   ];
   if (!online) {
     toggles.unshift(
