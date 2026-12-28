@@ -19,11 +19,13 @@ import { glowTex, rng } from "./textures";
 import { RemoteCars } from "./crew";
 import { merge } from "./geo";
 import { Navigator } from "./nav";
-import { Director } from "./director";
+import { Director, normalizeCircuitSummary } from "./director";
 import { KIND_ICON, KIND_LABEL, MISSIONS, type Mission } from "./missions";
 import { DISTRICT_NAMES, districtAt, type District } from "./roads";
 import { careerMeta, rivalProfile, syncCareerProgress } from "./career";
+import { championshipById } from "./championships";
 import type { Notice, Progress } from "./progress";
+import type { RaceSummary } from "./types";
 import { DRIFT_ZONES, JUMP_TIERS, MEDAL_NAME, PART_SPOTS, TRAPS, TRAP_TIERS, ZONE_TIERS, challengeList, medalFor } from "./activities";
 import { CALLS, SLOT_COLORS, type Net, type NetState } from "../net/net";
 import type { RaceHud, ActivityHud, GamePhase, HudState, Input, Popup, RadioLine, RunResult, RunStats, Settings, Toast, Tone, WorldEventKind, WorldMapEvent } from "./types";
@@ -160,6 +162,9 @@ export class Game {
     track: Track; laps: number; goAt: number; tracker: Tracker; side: Trackside; go: number; wrongT: number; finished: boolean; gate: number; resetCd: number;
     map: { d: string; ox: number; oz: number; k: number; w: number; h: number };
     careerEvent: Mission | null; careerDoneAt: number;
+    championship: { id: string; round: number } | null;
+    playerFinished: boolean; playerFinish: number; finishDeadline: number; finalized: boolean;
+    lapSeen: number; overtakesSeen: number;
   } | null = null;
   private zoneMeshes: THREE.Object3D[] = [];
   private lastGear = 1;
@@ -316,7 +321,10 @@ export class Game {
       score: () => this.run.score,
       driftScore: () => this.zone.score,
       speedTrap: (id, kmh) => this.director.speedTrap(id, kmh),
+      wet: () => this.atmos.wet,
+      multiplayer: () => !!this.crew?.online,
     });
+    this.director.setRaceSettings(this.settings.raceDifficulty ?? "normal", this.settings.raceAssist ?? true);
     this.police.planned = (distance) => {
       const n = this.nav;
       if (n.route.length < 2 || n.progress + distance > n.total) return null;
@@ -572,6 +580,7 @@ export class Game {
     else this.player.upgrades = { ...this.player.upgrades, ...upgrades };
     if (force || prev.traffic !== s.traffic) this.traffic.setDensity(s.traffic, this.player.x, this.player.z);
     this.police.setDifficulty(s.difficulty);
+    this.director?.setRaceSettings(s.raceDifficulty ?? "normal", s.raceAssist ?? true);
   }
 
   private setCar() {
@@ -783,6 +792,18 @@ export class Game {
     this.audio.start();
   }
 
+  /** Claim a completed title through the existing economy, once per saved season. */
+  claimChampionship(id: string): { cash: number; reputation: number } | null {
+    const reward = this.progress.claimChampionship(id);
+    if (reward && this.director.championshipSummary?.id === id) {
+      this.director.championshipSummary.cash = reward.cash;
+      this.director.championshipSummary.reputation = reward.reputation;
+      this.director.championshipSummary.rewardClaimed = true;
+    }
+    if (reward) this.reward("CHAMPIONSHIP REWARD", `+$${reward.cash.toLocaleString()}  •  +${reward.reputation} rep`);
+    return reward;
+  }
+
   // ------------------------------------------------------------------ run lifecycle
   private resetWorld() {
     this.endRaceScene();
@@ -929,12 +950,23 @@ export class Game {
       takedowns: r.takedowns, nearMisses: r.nearMisses, maxSpeed: Math.round(r.maxSpeed), bounty: Math.round(r.banked),
       drift: Math.round(r.drift), smashed: r.smashed, escapes: r.escapes, topStars: r.topStars,
       bonusXp: Math.round(r.bonusXp), bonusReputation: Math.round(r.bonusReputation), position: r.position, mission: this.director.result,
+      race: this.director.result?.race,
     };
   }
 
   private commit(stats: RunStats) {
     if (this.run.committed) return;
     this.run.committed = true;
+    // A rejected circuit result is shown to the player but is not a saved run.
+    // In particular, multiplayer RaceSession rows cannot create career history
+    // or bank value through the generic mission commit path.
+    if (stats.mission?.recorded === false) {
+      stats.cash = 0;
+      stats.rep = 0;
+      stats.bonusXp = 0;
+      stats.bonusReputation = 0;
+      return;
+    }
     this.endZone();
     const res = this.progress.commitRun(stats);
     syncCareerProgress(this.progress);
@@ -1190,7 +1222,7 @@ export class Game {
 
   private updatePlaying(dt: number) {
     const p = this.player;
-    const input = this.input();
+    const input = this.race?.playerFinished ? { ...NO_INPUT, brake: true } : this.input();
     const wasNitro = p.nitroOn;
     const ev = p.update(dt, input, this.city, this.atmos.wet, true);
     if (p.nitroOn && !wasNitro) this.audio.nitro();
@@ -1340,10 +1372,13 @@ export class Game {
 
   // ------------------------------------------------------------------ track racing
   /** Puts this car on the grid of a circuit. `goAt` is the shared start moment on this device's clock. */
-  startRace(o: { track: string; laps: number; slot: number; goAt: number; careerEvent?: string }) {
+  startRace(o: { track: string; laps: number; slot: number; goAt: number; careerEvent?: string; championship?: { id: string; round: number } }): boolean {
     this.setShowroom(false);
     const track = getTracks().get(o.track);
-    if (!track) return;
+    if (!track) return false;
+    // Career circuits and championship rounds are solo-only. Multiplayer uses
+    // RaceSession's host-refereed result path and must never feed this referee.
+    if (this.crew?.online && (o.careerEvent || o.championship)) return false;
     const careerEvent = o.careerEvent ? MISSIONS.find((m) => m.id === o.careerEvent) ?? null : null;
     this.audio.start();
     this.resetWorld();
@@ -1373,8 +1408,13 @@ export class Game {
     const ox = Math.min(...xs), oz = Math.min(...zs), w = Math.max(...xs) - ox, h = Math.max(...zs) - oz;
     const k = 100 / Math.max(w, h);
     const d = pts.map((q, i) => `${i ? "L" : "M"}${((q[0] - ox) * k).toFixed(1)} ${((q[1] - oz) * k).toFixed(1)}`).join("") + "Z";
-    this.race = { track, laps: o.laps, goAt: o.goAt, tracker: new Tracker(track, g.s, o.laps), side, go: 0, wrongT: 0, finished: false, gate: 1, resetCd: 0, map: { d, ox, oz, k, w: w * k, h: h * k }, careerEvent, careerDoneAt: 0 };
-    if (careerEvent) this.director.beginCircuit(careerEvent, track, g, o.laps, this.settings.difficulty);
+    this.race = {
+      track, laps: o.laps, goAt: o.goAt, tracker: new Tracker(track, g.s, o.laps), side, go: 0, wrongT: 0, finished: false, gate: 1, resetCd: 0,
+      map: { d, ox, oz, k, w: w * k, h: h * k }, careerEvent, careerDoneAt: 0, championship: o.championship ?? null,
+      playerFinished: false, playerFinish: 0, finishDeadline: 0, finalized: false,
+      lapSeen: 0, overtakesSeen: 0,
+    };
+    if (careerEvent) this.director.beginCircuit(careerEvent, track, g, o.laps, this.settings.raceDifficulty ?? "normal", o.championship ?? null);
     this.sky.phase = this.sky.probed = track.def.phase;
     this.sky.weather = "clear";
     this.sky.rain = this.sky.mist = 0;
@@ -1383,6 +1423,28 @@ export class Game {
     this.countdown = 3.6;
     this.lastCount = 0;
     this.popup(track.def.name.toUpperCase(), `${o.laps} laps  •  get ready`, "gold", true);
+    return true;
+  }
+
+  /** Start the next validated round of a saved championship, or resume its grid. */
+  startChampionshipRound(id: string, round?: number): boolean {
+    if (this.crew?.online) return false;
+    // A result screen can retry immediately; tear down its finished scene first.
+    // An active race can never be replaced by a championship round.
+    if (this.race) {
+      if (this.phase !== "over" && this.phase !== "menu") return false;
+      this.resetWorld();
+    }
+    const save = this.progress.championship(id) ?? this.progress.startChampionship(id);
+    const def = championshipById(id);
+    if (!save || !def || save.completed) return false;
+    const index = round ?? save.nextRound;
+    if (index !== save.nextRound || !def.rounds[index]) return false;
+    const spec = def.rounds[index];
+    const mission = MISSIONS.find((m) => m.id === spec.missionId && m.kind === "circuit");
+    const track = getTracks().get(spec.track);
+    if (!mission || !track) return false;
+    return this.startRace({ track: track.id, laps: spec.laps, slot: 0, goAt: this.clockNow() + 3600, careerEvent: mission.id, championship: { id, round: index } });
   }
 
   private endRaceScene() {
@@ -1410,6 +1472,10 @@ export class Game {
     // our own copy of the lap tracker drives the gates, wrong-way warning and reset point;
     // lap counts and results always come from the host
     race.tracker.update(p.x, p.z, this.clockNow() - race.goAt);
+    if (race.careerEvent && race.tracker.lap > race.lapSeen) {
+      race.lapSeen = race.tracker.lap;
+      this.audio.lap(race.tracker.lap >= race.laps);
+    }
     if (race.careerEvent) {
       const next = (race.tracker.checkpoint + 1) % race.track.checkpoints.length;
       if (next !== race.gate) {
@@ -1417,7 +1483,7 @@ export class Game {
         race.side.setTarget(next);
         this.audio.ui();
       }
-      if (p.health <= 0) {
+      if (p.health <= 0 && !race.playerFinished) {
         race.resetCd = 0;
         this.raceReset();
         this.popup("CAR REPAIRED", "back on the track", "white");
@@ -1427,31 +1493,28 @@ export class Game {
       race.wrongT = against ? race.wrongT + dt : 0;
       const total = race.laps * race.track.len;
       const playerRemaining = Math.max(0, total - race.tracker.best);
-      const playerProgress = Math.max(0, Math.min(1, 1 - playerRemaining / total));
-      for (const rival of this.director.rivals) {
-        const gap = playerProgress - Math.max(0, Math.min(1, 1 - rival.remaining / total));
-        const pace = gap > 0.08 ? 0.88 : gap < -0.08 ? 1.08 : 1;
-        const wasDone = rival.done;
-        rival.update(dt, pace);
-        if (!wasDone && rival.done) rival.finishAt = Math.max(1, this.clockNow() - race.goAt);
-      }
-      const position = 1 + this.director.rivals.filter((r) => r.done || r.remaining < playerRemaining).length;
-      if (race.tracker.finish) {
-        race.finished = true;
+      if (race.tracker.finish && !race.playerFinished) {
+        race.playerFinished = true;
+        race.playerFinish = race.tracker.finish;
+        race.finishDeadline = this.clockNow() + 12000;
         if (race.tracker.bestLap) this.progress.record(`lap:${race.track.id}`, race.tracker.bestLap, false);
-        this.audio.evaded();
-        this.run.position = position;
-        this.director.finishCircuit(position, race.tracker.finish / 1000);
-        return;
+        // The validated lap transition above plays the final-lap/finish cue.
+        this.popup("FINISH", "waiting for the field", "gold", true);
       }
-      if (this.director.rivals.length && this.director.rivals.every((r) => r.done)) {
+      const raceTimeMs = Math.max(0, this.clockNow() - race.goAt);
+      this.director.updateRivals(dt, playerRemaining, raceTimeMs, race.playerFinished, race.playerFinish);
+      if (this.director.overtakes > race.overtakesSeen) {
+        race.overtakesSeen = this.director.overtakes;
+        this.audio.ui();
+      }
+      const position = this.director.position;
+      this.run.position = position;
+      const fieldDone = this.director.rivals.every((r) => (r.done && !r.retired) || r.retired);
+      if (race.playerFinished) {
+        if (fieldDone || this.clockNow() >= race.finishDeadline) this.finalizeSoloRace(raceTimeMs);
+      } else if (this.director.rivals.length && fieldDone) {
         if (!race.careerDoneAt) race.careerDoneAt = this.clockNow();
-        else if (this.clockNow() - race.careerDoneAt > 15000) {
-          race.finished = true;
-          this.run.position = position;
-          this.director.finishCircuit(position, Math.max(0, (this.clockNow() - race.goAt) / 1000));
-          return;
-        }
+        else if (this.clockNow() - race.careerDoneAt > 15000) this.finalizeSoloRace(raceTimeMs);
       }
       return;
     }
@@ -1471,6 +1534,55 @@ export class Game {
     }
     const me = this.session?.mine();
     if (me && me.status !== "racing" && !race.finished) this.finishRace(me);
+  }
+
+  private soloRaceSummary(finalTimeMs: number): RaceSummary {
+    const race = this.race!;
+    const finalTime = Math.max(1, Math.round(finalTimeMs));
+    const total = race.laps * race.track.len;
+    type Row = {
+      id: string; name: string; status: "finished" | "dnf"; retired: boolean; finish: number; remaining: number;
+      bestLap: number; lastLap: number;
+    };
+    const rows: Row[] = [{
+      id: "player", name: this.progress.data.name, status: race.playerFinished ? "finished" : "dnf", retired: false,
+      finish: race.playerFinished ? race.playerFinish || finalTime : finalTime,
+      remaining: Math.max(0, total - race.tracker.best), bestLap: race.tracker.bestLap / 1000, lastLap: race.tracker.lastLap / 1000,
+    }, ...this.director.rivals.map((r): Row => ({
+      id: r.id, name: r.name, status: r.done && !r.retired ? "finished" : "dnf", retired: r.retired, finish: r.done && !r.retired ? r.finishAt || finalTime : finalTime,
+      remaining: r.remaining, bestLap: r.bestLap / 1000, lastLap: r.lastLap / 1000,
+    }))];
+    rows.sort((a, b) => {
+      if (a.status === "finished" && b.status === "finished") return a.finish - b.finish;
+      if (a.status === "finished") return -1;
+      if (b.status === "finished") return 1;
+      if (a.retired !== b.retired) return a.retired ? 1 : -1;
+      return a.remaining - b.remaining || a.name.localeCompare(b.name);
+    });
+    const leaderFinish = rows[0]?.status === "finished" ? rows[0].finish : 0;
+    const resultRows = rows.map((row, index) => ({
+      id: row.id, name: row.name, position: index + 1,
+      time: row.status === "finished" ? row.finish / 1000 : finalTime / 1000,
+      gap: row.status === "finished" && leaderFinish ? Math.max(0, (row.finish - leaderFinish) / 1000) : 0,
+      bestLap: row.bestLap, lastLap: row.lastLap, status: row.status,
+    }));
+    const player = resultRows.find((row) => row.id === "player")!;
+    return normalizeCircuitSummary({ position: player.position, field: resultRows.length, bestLap: player.bestLap, lastLap: player.lastLap, overtakes: this.director.overtakes, rows: resultRows });
+  }
+
+  private finalizeSoloRace(finalTimeMs: number) {
+    const race = this.race;
+    // This referee is exclusively for a local career circuit. If a crew joins
+    // mid-race, do not let its RaceSession result enter championship progress.
+    if (!race?.careerEvent || race.finalized || this.crew?.online) return;
+    race.finalized = race.finished = true;
+    const summary = this.soloRaceSummary(finalTimeMs);
+    this.run.position = summary.position;
+    const player = summary.rows.find((row) => row.id === "player")!;
+    this.director.finishCircuit(summary.position, player.time, summary);
+    if (race.championship && this.director.championshipSummary?.completed && !this.director.championshipSummary.rewardClaimed) {
+      this.audio.championship();
+    }
   }
 
   /** Back onto the circuit at the last valid position (R key, or after wrecking the car). */
@@ -1517,12 +1629,13 @@ export class Game {
       type Row = { id: string; name: string; color: string; me: boolean; lap: number; prog: number; status: string; fin: number; best: number; last: number; x: number; z: number };
       const rows: Row[] = [{
         id: "career-player", name: this.progress.data.name, color: "#f0a400", me: true, lap: Math.min(race.laps, race.tracker.lap + 1), prog: playerProgress,
-        status: race.tracker.finish ? "finished" : "racing", fin: race.tracker.finish, best: race.tracker.bestLap, last: race.tracker.lastLap, x: p.x, z: p.z,
+        status: race.playerFinished ? "finished" : "racing", fin: race.playerFinish || race.tracker.finish, best: race.tracker.bestLap, last: race.tracker.lastLap, x: p.x, z: p.z,
       }, ...this.director.rivals.map((r): Row => ({
         id: r.id, name: r.name, color: `#${(rivalProfile(r.id)?.color ?? 0xff4f81).toString(16).padStart(6, "0")}`, me: false,
-        lap: Math.min(race.laps, r.lap), prog: Math.max(0, Math.min(1, 1 - r.remaining / total)), status: r.done ? "finished" : "racing", fin: r.finishAt, best: 0, last: 0, x: r.x, z: r.z,
+        lap: Math.min(race.laps, r.lap), prog: Math.max(0, Math.min(1, 1 - r.remaining / total)), status: r.done ? "finished" : r.retired ? "dnf" : "racing", fin: r.finishAt, best: r.bestLap, last: r.lastLap, x: r.x, z: r.z,
       }))];
-      rows.sort((a, b) => a.status === "finished" && b.status === "finished" ? a.fin - b.fin : a.status === "finished" ? -1 : b.status === "finished" ? 1 : b.prog - a.prog);
+      const rank = (row: Row) => row.status === "finished" ? 0 : row.status === "racing" ? 1 : 2;
+      rows.sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? a.fin - b.fin : b.prog - a.prog));
       const me = rows.find((r) => r.me)!, leader = rows[0];
       return {
         track: race.track.def.name, pos: rows.indexOf(me) + 1, of: rows.length, lap: me.lap, laps: race.laps,
@@ -1532,6 +1645,8 @@ export class Game {
           gap: r.status === "finished" ? raceTime(r.fin) : r === leader ? "LEADER" : `+${Math.max(0, Math.round((leader.prog - r.prog) * total))} m` })),
         map: race.map.d, mapW: race.map.w, mapH: race.map.h,
         dots: rows.map((r) => { const [x, y] = dot(r.x, r.z); return { x, y, color: r.color, me: r.me }; }), gate: dot(gate.x, gate.z),
+        difficulty: this.settings.raceDifficulty ?? "normal", assist: this.director.assist, overtakes: this.director.overtakes, battle: this.director.battle,
+        startNote: race.playerFinished ? "FINISH • field completing" : undefined,
       };
     }
     if (!ses?.info || !net) return null;

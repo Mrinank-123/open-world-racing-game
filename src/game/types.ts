@@ -5,7 +5,11 @@ import type { Guidance } from "./nav";
 import type { District } from "./roads";
 
 export type Mode = "pursuit" | "checkpoint" | "freeroam" | "mission" | "race";
+/** Legacy police difficulty values remain readable from older saves. */
 export type Difficulty = "rookie" | "pro" | "legend";
+/** Race World difficulty is independent so existing police-save compatibility is preserved. */
+export type RaceDifficulty = "easy" | "normal" | "hard" | "expert";
+export type RivalPersonality = "aggressive" | "defensive" | "technical" | "opportunistic" | "unpredictable" | "speed" | "balanced";
 export type CarId = "vesper" | "kestrel" | "brutus" | "meridian" | "bastion" | "halcyon";
 export type BodyStyle = "coupe" | "hatch" | "muscle" | "super" | "sedan" | "suv" | "van";
 export type Tone = "gold" | "red" | "cyan" | "green" | "white";
@@ -17,11 +21,33 @@ export interface RaceHud {
   track: string; pos: number; of: number; lap: number; laps: number; time: number; best: number; last: number;
   wrongWay: boolean; offTrack: boolean; finished: boolean; ends: number; board: RaceRow[];
   map: string; mapW: number; mapH: number; dots: { x: number; y: number; color: string; me: boolean }[]; gate: [number, number];
+  /** Race World 2.0 telemetry. Optional for legacy HUD producers and save fixtures. */
+  difficulty?: RaceDifficulty;
+  /** Bounded AI driving-target assistance, not a vehicle-speed multiplier. */
+  assist?: number;
+  overtakes?: number;
+  battle?: boolean;
+  startNote?: string;
+}
+export interface RaceResultRow {
+  id: string; name: string; position: number; time: number; gap: number; bestLap: number; lastLap: number; status: string;
+}
+export interface ChampionshipResultSummary {
+  id: string; name: string; round: number; rounds: number; points: number; position: number;
+  standings: { id: string; name: string; points: number; position: number }[];
+  cash: number; reputation: number; completed: boolean; rewardClaimed?: boolean;
+}
+export interface RaceSummary {
+  position: number; field: number; bestLap: number; lastLap: number; overtakes: number;
+  rows: RaceResultRow[]; championship?: ChampionshipResultSummary;
 }
 export interface MissionHud { brief: string; kind: string; title: string; icon: string; line: string; value: string; bar: number | null; danger: boolean }
 export interface MissionResult {
   id: string; name: string; kind: string; won: boolean; detail: string; cash: number; time: number; best: number | null; newBest: boolean; first: boolean;
   reputation?: number; position?: number; rivalDefeated?: string[]; unlockedCar?: CarId; milestones?: string[];
+  /** False when a circuit summary was rejected and must not be committed. */
+  recorded?: boolean;
+  race?: RaceSummary;
 }
 
 /** Free-roam opportunities use the same road, vehicle, police and reward systems as career events. */
@@ -87,6 +113,10 @@ export interface Settings {
   color: string;
   mode: Mode;
   difficulty: Difficulty;
+  /** Easy / Normal / Hard / Expert AI. Older saves omit this and use Normal. */
+  raceDifficulty?: RaceDifficulty;
+  /** Transparent bounded driving-target assistance; never changes car specs. */
+  raceAssist?: boolean;
   timeOfDay: TimeOfDay;
   weather: Weather;
   traffic: number;
@@ -216,4 +246,5 @@ export interface RunStats {
   bonusXp?: number;
   bonusReputation?: number;
   position?: number;
+  race?: RaceSummary;
 }

@@ -509,6 +509,16 @@ export class Player {
     return ev;
   }
 
+  /** Release the model, headlight, target and underglow owned by this player. */
+  dispose() {
+    this.model?.dispose();
+    this.model = null;
+    this.root.remove(this.headlight, this.headlight.target, this.under);
+    this.headlight.dispose();
+    this.under.geometry.dispose();
+    this.underMat.dispose();
+  }
+
   /** Restore the gameplay transform after a showroom or preview temporarily reparents the model. */
   syncModel() {
     this.place();

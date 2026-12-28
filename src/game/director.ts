@@ -12,7 +12,9 @@ import { RailCar } from "./rivals";
 import { glowTex } from "./textures";
 import type { Traffic } from "./traffic";
 import type { CarFactory } from "./vehicles";
-import type { MissionHud, MissionResult, Tone, WorldEventKind, WorldMapEvent, WorldOpportunity, WorldPrompt } from "./types";
+import type { ChampionshipResultSummary, Difficulty, MissionHud, MissionResult, RaceDifficulty, RaceSummary, Tone, WorldEventKind, WorldMapEvent, WorldOpportunity, WorldPrompt } from "./types";
+import { championshipById, championshipPersonality } from "./championships";
+import { assistedPace } from "./race-ai";
 import { CAREER_RIVALS, careerMeta, eventUnlocked, rivalProfile, syncCareerProgress } from "./career";
 import { DRIFT_ZONES, TRAPS } from "./activities";
 import { districtAt, type District } from "./roads";
@@ -33,6 +35,9 @@ export interface DirectorHost {
   driftScore(): number;
   /** Fixed speed cameras notify the active camera challenge without a second trigger system. */
   speedTrap?(id: string, kmh: number): void;
+  wet?(): number;
+  /** True when the active circuit is refereed by a multiplayer RaceSession. */
+  multiplayer?(): boolean;
 }
 
 interface Goal { x: number; z: number; name: string }
@@ -54,6 +59,47 @@ const WORLD_LABEL: Record<WorldEventKind, string> = {
 
 export const isUnlocked = (m: Mission, progress: Progress) => eventUnlocked(m, progress);
 
+/**
+ * Keep DNF classifications out of the finishing-order win path. A player who
+ * did not finish is placed behind the other classified drivers, while their
+ * relative order is preserved. This also makes the saved best position safe
+ * when every car in a race is a DNF.
+ */
+export function normalizeCircuitSummary(race: RaceSummary): RaceSummary {
+  const player = race.rows.find((row) => row.id === "player");
+  if (!player || player.status !== "dnf" || player.position === race.field) return race;
+  const others = race.rows
+    .filter((row) => row.id !== "player")
+    .sort((a, b) => a.position - b.position)
+    .map((row, index) => ({ ...row, position: index + 1 }));
+  const rows = [...others, { ...player, position: race.field }]
+    .sort((a, b) => a.position - b.position);
+  return { ...race, position: race.field, rows };
+}
+
+function circuitOrdinal(position: number): string {
+  const mod100 = position % 100;
+  const suffix = mod100 >= 11 && mod100 <= 13 ? "th" : position % 10 === 1 ? "st" : position % 10 === 2 ? "nd" : position % 10 === 3 ? "rd" : "th";
+  return `${position}${suffix}`;
+}
+
+/** Validate the local circuit summary before it can become a saved result. */
+function validCircuitSummary(race: RaceSummary | undefined, expectedIds: Set<string>, position: number): race is RaceSummary {
+  if (!race || !Array.isArray(race.rows) || !Number.isInteger(race.field) || race.field !== race.rows.length || race.field !== expectedIds.size) return false;
+  if (!Number.isInteger(race.position) || race.position !== position || !Number.isFinite(race.bestLap) || race.bestLap < 0 || !Number.isFinite(race.lastLap) || race.lastLap < 0 || !Number.isFinite(race.overtakes) || race.overtakes < 0) return false;
+  const ids = new Set<string>(), positions = new Set<number>();
+  let playerPosition = 0;
+  for (const row of race.rows) {
+    if (!row || typeof row.id !== "string" || !expectedIds.has(row.id) || ids.has(row.id)) return false;
+    if (!Number.isInteger(row.position) || row.position < 1 || row.position > race.field || positions.has(row.position)) return false;
+    if (row.status !== "finished" && row.status !== "dnf") return false;
+    if (![row.time, row.gap, row.bestLap, row.lastLap].every((n) => Number.isFinite(n) && n >= 0)) return false;
+    ids.add(row.id); positions.add(row.position);
+    if (row.id === "player") playerPosition = row.position;
+  }
+  return ids.size === expectedIds.size && positions.size === race.field && playerPosition === race.position;
+}
+
 export class Director {
   mission: Mission | null = null;
   result: MissionResult | null = null;
@@ -68,6 +114,15 @@ export class Director {
   private activity = 0;
   private activityDistrict: District | null = null;
   rivals: RailCar[] = [];
+  difficulty: Difficulty | RaceDifficulty = "normal";
+  assistEnabled = true;
+  overtakes = 0;
+  battle = false;
+  assist = 0;
+  championship: { id: string; round: number } | null = null;
+  championshipSummary: ChampionshipResultSummary | null = null;
+  private previousPosition = 1;
+  private assists = new Map<string, number>();
   private host: DirectorHost;
   private planner: Navigator;
   private markers = new Map<string, THREE.Group>();
@@ -78,7 +133,7 @@ export class Director {
   private slow = 0;
   private lastHp = 100;
   private rivalsHome = 0;
-  private position = 1;
+  position = 1;
   private lost = false;
   private hit: Hit = { nx: 0, nz: 0, pen: 0 };
   private glow = glowTex();
@@ -130,6 +185,15 @@ export class Director {
     return MISSIONS.filter((m) => isUnlocked(m, this.host.progress)).map((m) => ({ ...this.markers.get(m.id)!.position, rival: m.kind === "rival" }));
   }
 
+  setRaceSettings(difficulty: Difficulty | RaceDifficulty, assist: boolean) {
+    this.difficulty = difficulty;
+    this.assistEnabled = assist;
+    if (!assist) {
+      this.assist = 0;
+      this.assists.clear();
+    }
+  }
+
   reset() {
     this.rivals.forEach((r) => r.dispose());
     this.rivals = [];
@@ -144,24 +208,33 @@ export class Director {
     this.crate = 100;
     this.driftBest = 0;
     this.position = 1;
+    this.previousPosition = 1;
+    this.overtakes = 0;
+    this.battle = false;
+    this.assist = 0;
+    this.assists.clear();
+    this.championship = null;
+    this.championshipSummary = null;
     this.lost = false;
     this.markers.forEach((m) => (m.visible = false));
   }
 
   /** Called while the countdown is set up: lines the rivals up beside the player. */
-  begin(m: Mission, difficulty: "rookie" | "pro" | "legend" = "pro") {
-    const skill = difficulty === "rookie" ? 0.88 : difficulty === "legend" ? 1.1 : 1;
+  begin(m: Mission, difficulty: Difficulty | RaceDifficulty = "normal") {
+    this.difficulty = difficulty;
     this.mission = m;
     this.navigation = null;
+    this.championship = null;
+    this.championshipSummary = null;
+    this.previousPosition = 1;
+    this.overtakes = 0;
     const { start, finish } = this.spots.get(m.id)!;
     this.lastHp = this.host.player.health;
     (m.rivals ?? []).forEach((r, i) => {
       const profile = rivalProfile(r);
       const body = profile?.body ?? r.body, color = profile?.color ?? r.color;
       const rivalSkill = profile?.skill ?? r.skill, personality = profile?.personality ?? "balanced";
-      // Use the shipped vehicle body associated with each named rival.
-      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, body, color, 47 * rivalSkill * skill, i % 2 ? 1.75 : -1.9, personality);
-      // grid: first rival alongside in the other lane, the next one a car length ahead of you
+      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, body, color, 47 * rivalSkill, i % 2 ? 1.75 : -1.9, personality, difficulty);
       const lead = i === 0 ? 1 : 11;
       car.drive(this.planner, { x: start.x + Math.sin(start.yaw) * lead, z: start.z + Math.cos(start.yaw) * lead, yaw: start.yaw }, finish);
       this.rivals.push(car);
@@ -169,28 +242,75 @@ export class Director {
   }
 
   /** Solo career grid on a validated closed circuit. Multiplayer never calls this path. */
-  beginCircuit(m: Mission, track: Track, grid: { s: number }, laps: number, difficulty: "rookie" | "pro" | "legend" = "pro") {
-    const skill = difficulty === "rookie" ? 0.88 : difficulty === "legend" ? 1.1 : 1;
+  beginCircuit(m: Mission, track: Track, _grid: { s: number }, laps: number, difficulty: Difficulty | RaceDifficulty = "normal", championship: { id: string; round: number } | null = null) {
+    this.difficulty = difficulty;
     this.mission = m;
     this.result = null;
+    this.championship = championship;
+    this.championshipSummary = null;
     this.elapsed = this.rivalsHome = this.slow = this.driftBest = 0;
-    this.position = 1;
+    this.position = this.previousPosition = 1;
+    this.overtakes = 0;
+    this.assist = 0;
+    this.assists.clear();
     this.lastHp = this.host.player.health;
-    (m.rivals ?? []).forEach((r, i) => {
-      const profile = rivalProfile(r);
-      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, profile?.body ?? r.body, profile?.color ?? r.color, 47 * (profile?.skill ?? r.skill) * skill, i % 2 ? 2.4 : -2.4, profile?.personality ?? "balanced");
-      car.driveLoop(track, grid, laps);
+    const def = championship ? championshipById(championship.id) : null;
+    const specs = def && championship && def.rounds[championship.round]
+      ? def.roster.map((id, i) => {
+        const profile = rivalProfile(id);
+        return { id, name: profile?.name ?? id, body: profile?.body ?? ("coupe" as const), color: profile?.color ?? [0x20a4f3, 0xff4f81, 0x2ee66b][i % 3], skill: profile?.skill ?? 0.8, personality: championshipPersonality(id, profile?.personality ?? "balanced") };
+      })
+      : (m.rivals ?? []).map((r) => {
+        const profile = rivalProfile(r);
+        return { id: r.id ?? r.name.toLowerCase(), name: r.name, body: profile?.body ?? r.body, color: profile?.color ?? r.color, skill: profile?.skill ?? r.skill, personality: profile?.personality ?? "balanced" };
+      });
+    specs.forEach((r, i) => {
+      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, r.body, r.color, 47 * r.skill, i % 2 ? 2.4 : -2.4, r.personality, difficulty);
+      // Each AI car gets a real grid slot; sharing the player's transform caused overlaps.
+      car.driveLoop(track, track.grid(i + 1), laps);
       this.rivals.push(car);
     });
   }
 
-  /** Called by the engine only after the local Tracker validates the final lap. */
-  finishCircuit(position: number, time: number) {
+  /** Called only after the local Tracker validates the final lap. */
+  finishCircuit(position: number, time: number, race?: RaceSummary) {
     if (!this.mission || this.result) return;
-    this.position = position;
     this.elapsed = time;
-    const won = position === 1;
-    this.end(won, won ? "You won the career circuit" : `Finished ${position}${position === 2 ? "nd" : position === 3 ? "rd" : "th"}`);
+    const def = this.championship ? championshipById(this.championship.id) : null;
+    const expectedIds = new Set(this.championship && def ? ["player", ...def.roster] : ["player", ...this.rivals.map((r) => r.id)]);
+    // An omitted summary is not evidence of a finish. In particular, never
+    // turn a legacy/direct call into a win or a championship round.
+    const supplied = !this.host.multiplayer?.() && race && validCircuitSummary(race, expectedIds, position) ? normalizeCircuitSummary(race) : undefined;
+    const raceValid = !!supplied && validCircuitSummary(supplied, expectedIds, supplied.position);
+    if (this.championship && supplied && raceValid && def) {
+      const saved = this.host.progress.recordChampionshipRound(this.championship.id, this.championship.round, supplied.rows.map((row) => ({
+        id: row.id, name: row.name, position: row.position, points: 0, time: row.time, bestLap: row.bestLap, lastLap: row.lastLap, status: row.status,
+      })));
+      if (saved) {
+        const standings = this.host.progress.championshipStandings(saved.id);
+        const player = standings.find((row) => row.id === "player");
+        this.championshipSummary = {
+          id: saved.id, name: def.name, round: saved.nextRound, rounds: def.rounds.length,
+          points: player?.points ?? 0, position: player?.position ?? 99, standings: standings.map((row) => ({ id: row.id, name: row.name, points: row.points, position: row.position })),
+          cash: 0, reputation: 0, completed: saved.completed, rewardClaimed: saved.rewardClaimed,
+        };
+      }
+    }
+    const playerRace = supplied?.rows.find((row) => row.id === "player");
+    const championshipValid = !this.championship || (!!supplied && raceValid && !!this.championshipSummary);
+    const valid = raceValid && championshipValid;
+    // Invalid input must not become a best-position record either. A DNF is
+    // classified last, but can never be a finished P1 win.
+    this.position = valid && supplied ? supplied.position : expectedIds.size;
+    const won = valid && this.position === 1 && playerRace?.status === "finished";
+    const resultLabel = playerRace?.status === "dnf" ? `DNF • P${this.position}` : `Finished ${circuitOrdinal(this.position)}`;
+    const detail = this.championship
+      ? this.championshipSummary && raceValid
+        ? `${this.championshipSummary.name} • round ${this.championshipSummary.round}/${this.championshipSummary.rounds} • ${resultLabel}`
+        : "Championship result could not be validated"
+      : !raceValid ? "Circuit result could not be validated"
+        : won ? "You won the career circuit" : resultLabel;
+    this.end(won, detail, valid ? supplied : undefined, valid);
   }
 
   /** Police setup once the countdown ends. */
@@ -237,17 +357,22 @@ export class Director {
     return null;
   }
 
-  private end(won: boolean, detail: string) {
+  private end(won: boolean, detail: string, race?: RaceSummary, record = true) {
     const m = this.mission;
     if (!m || this.result) return;
     const pr = this.host.progress, meta = careerMeta(m), key = `mission:${m.id}`;
     const rivalIds = this.rivals.map((r) => r.id);
-    const defeated = this.rivals.filter((r) => !r.done).map((r) => r.id);
+    // Point-to-point wins are decided at the player's arrival. On a circuit,
+    // use the validated final order instead: rivals may have finished after
+    // the player and are still beaten.
+    const defeated = m.kind === "circuit" && race
+      ? race.rows.filter((row) => row.id !== "player" && row.position > this.position).map((row) => row.id)
+      : this.rivals.filter((r) => !r.done).map((r) => r.id);
     const beforeMilestones = new Set(pr.data.career.milestones);
-    const outcome = pr.completeEvent(m.id, won, this.elapsed, this.position, rivalIds, won ? defeated : [], m.kind === "drift" ? this.driftBest : this.host.score());
-    const newNamedRivals = outcome.newRivals.filter((id) => CAREER_RIVALS.some((r) => r.id === id));
+    const outcome = record ? pr.completeEvent(m.id, won, this.elapsed, this.position, rivalIds, won ? defeated : [], m.kind === "drift" ? this.driftBest : this.host.score()) : null;
+    const newNamedRivals = outcome?.newRivals.filter((id) => CAREER_RIVALS.some((r) => r.id === id)) ?? [];
     let cash = 0, reputation = 0, rivalCash = 0, newBest = false;
-    if (won) {
+    if (won && outcome) {
       cash = outcome.firstWin ? m.cash : Math.round(m.cash * 0.3);
       // Only the five named career rivals grant the one-time invitation bonus.
       rivalCash = newNamedRivals.length * 750;
@@ -261,17 +386,63 @@ export class Director {
       if (namedRivals) pr.stat("rivals", namedRivals);
     }
     if (newNamedRivals.length) this.host.reward("RIVAL DEFEATED", newNamedRivals.map((id) => rivalProfile(id)?.name ?? id).join(", "));
-    if (outcome.newCars.length) this.host.reward("GARAGE UNLOCK", outcome.newCars.map((id) => id[0].toUpperCase() + id.slice(1)).join(", "));
+    if (outcome?.newCars.length) this.host.reward("GARAGE UNLOCK", outcome.newCars.map((id) => id[0].toUpperCase() + id.slice(1)).join(", "));
     if (reputation) this.host.reward("CAREER REPUTATION", `+${reputation} rep`);
-    syncCareerProgress(pr);
-    const milestones = pr.data.career.milestones.filter((id) => !beforeMilestones.has(id));
+    if (record) syncCareerProgress(pr);
+    const milestones = record ? pr.data.career.milestones.filter((id) => !beforeMilestones.has(id)) : [];
     this.result = {
-      id: m.id, name: m.name, kind: KIND_LABEL[m.kind], won, detail, cash: cash + rivalCash, time: this.elapsed,
+      id: m.id, name: m.name, kind: KIND_LABEL[m.kind], won: won && record, detail, cash: cash + rivalCash, time: this.elapsed,
       best: m.kind === "drift" ? pr.best(`mission:${m.id}:score`) ?? null : pr.best(key) ?? null, newBest,
-      first: outcome.firstWin, reputation, position: this.position, rivalDefeated: won ? defeated : [],
-      unlockedCar: outcome.newCars[0], milestones,
+      first: outcome?.firstWin ?? false, reputation, position: this.position, rivalDefeated: won && record ? defeated : [],
+      unlockedCar: outcome?.newCars[0], milestones, recorded: record, race: race ? { ...race, championship: this.championshipSummary ?? race.championship } : undefined,
     };
     this.host.finishMission();
+  }
+
+  /** Update the existing rival set with physics, contacts and transparent race telemetry. */
+  updateRivals(dt: number, playerRemaining: number, time: number, playerDone = false, playerFinish = 0) {
+    const p = this.host.player;
+    const playerPose = { id: "player", x: p.x, z: p.z, yaw: p.yaw, speed: p.speed, vx: p.vx, vz: p.vz };
+    const poses = this.rivals.map((r) => r.pose());
+    let assistTotal = 0, assistCount = 0;
+    for (const r of this.rivals) {
+      const wasDone = r.done;
+      const gap = playerRemaining - r.remaining;
+      const previous = this.assists.get(r.id) ?? 0;
+      const offset = this.assistEnabled && !r.done ? assistedPace(gap, previous, dt) : 0;
+      this.assists.set(r.id, offset);
+      assistTotal += offset; assistCount++;
+      r.update(dt, 1 + offset, { time, player: playerPose, rivals: poses, wet: this.host.wet?.() ?? 0 });
+      if (!wasDone && r.done) {
+        this.rivalsHome++;
+        if (!r.finishAt) r.finishAt = Math.max(1, Math.round(time));
+        this.host.say("RADIO", `${r.name} has crossed the line.`);
+      }
+    }
+    this.assist = assistCount ? assistTotal / assistCount : 0;
+
+    // AI-vs-AI contacts use the same vehicle primitive as the player. Corrections
+    // are limited to penetration depth; no route-position or race-result edits.
+    for (let i = 0; i < this.rivals.length; i++) for (let j = i + 1; j < this.rivals.length; j++) {
+      const a = this.rivals[i], b = this.rivals[j];
+      if (!vehicleContact(a.x, a.z, a.yaw, b.x, b.z, b.yaw, this.hit)) continue;
+      const { nx, nz, pen } = this.hit;
+      const rel = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
+      a.resolveContact(nx, nz, pen, rel);
+      b.resolveContact(-nx, -nz, pen, rel);
+    }
+
+    let ahead = 0;
+    for (const r of this.rivals) {
+      const isAhead = playerDone
+        ? !r.retired && r.done ? r.finishAt > 0 && r.finishAt < playerFinish : false
+        : !r.retired && (r.done || r.remaining < playerRemaining);
+      if (isAhead) ahead++;
+    }
+    this.position = 1 + ahead;
+    if (!playerDone && this.position < this.previousPosition) this.overtakes += this.previousPosition - this.position;
+    this.previousPosition = this.position;
+    this.battle = this.rivals.some((r) => !r.done && Math.hypot(p.x - r.x, p.z - r.z) < 16 && Math.abs(playerRemaining - r.remaining) < 35);
   }
 
   private updateMission(dt: number, remaining: number) {
@@ -283,18 +454,7 @@ export class Director {
     const { finish } = this.spots.get(m.id)!;
     const there = m.kind !== "pursuit" && this.planner.arrived(p.x, p.y, p.z, finish, 10);
 
-    for (const r of this.rivals) {
-      // gentle catch-up so a race stays a race without cheating near the line
-      const gap = remaining - r.remaining;
-      const pace = r.remaining < 90 ? 1 : gap > 70 ? 0.86 : gap < -90 ? 1.1 : 1;
-      const was = r.done;
-      r.update(dt, pace);
-      if (r.done && !was) {
-        this.rivalsHome++;
-        this.host.say("RADIO", `${r.name} has crossed the line.`);
-      }
-    }
-    this.position = 1 + this.rivals.filter((r) => r.done || r.remaining < remaining).length;
+    this.updateRivals(dt, remaining, this.elapsed * 1000);
 
     switch (m.kind) {
       case "sprint":
@@ -649,6 +809,19 @@ export class Director {
     } : null;
   }
 
+  private routeRemaining(x: number, z: number, fallback: number) {
+    const route = this.planner.route;
+    if (route.length < 2) return fallback;
+    let best = { s: 0, d: Infinity };
+    for (let i = 0; i + 1 < route.length; i++) {
+      const a = route[i], b = route[i + 1], length = b.s - a.s || 1;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * (b.x - a.x) + (z - a.z) * (b.z - a.z)) / (length * length)));
+      const d = Math.hypot(x - a.x - (b.x - a.x) * t, z - a.z - (b.z - a.z) * t);
+      if (d < best.d) best = { s: a.s + length * t, d };
+    }
+    return best.d < 24 ? Math.max(0, this.planner.total - best.s) : fallback;
+  }
+
   private updateEvent(dt: number) {
     const e = this.event!, p = this.host.player;
     e.t -= dt; e.elapsed += dt; e.cd -= dt;
@@ -689,11 +862,9 @@ export class Director {
         this.host.popup(`HIT ${e.hits}/3`, "", "red");
       }
     } else if (e.kind === "race" || e.kind === "rival") {
-      for (const r of this.rivals) {
-        const was = r.done, gap = e.routeLength - r.remaining;
-        r.update(dt, gap > 70 ? 0.88 : gap < -90 ? 1.08 : 1);
-        if (r.done && !was) e.rivalsHome++;
-      }
+      const playerRemaining = this.routeRemaining(p.x, p.z, e.routeLength - e.elapsed * Math.max(4, p.speed));
+      this.updateRivals(dt, playerRemaining, e.elapsed * 1000);
+      e.rivalsHome = this.rivalsHome;
       if (there) this.finishWorld(e.rivalsHome === 0, e.rivalsHome === 0 ? "You crossed the line first" : "A rival reached the finish first");
       else if (this.rivals.some((r) => r.done)) this.finishWorld(false, "A rival reached the finish first");
     } else if (e.kind === "sprint" || e.kind === "timetrial") {
@@ -751,12 +922,10 @@ export class Director {
       const rel = (p.vx - car.vx) * nx + (p.vz - car.vz) * nz;
       p.x += nx * pen * 0.6;
       p.z += nz * pen * 0.6;
-      car.bumpX -= nx * pen * 0.4;
-      car.bumpZ -= nz * pen * 0.4;
+      car.resolveContact(-nx, -nz, pen, rel);
       if (rel < -0.5) {
         p.vx += nx * -rel * 0.4;
         p.vz += nz * -rel * 0.4;
-        car.speed *= 0.97;
       }
     }
     // and traffic gets shoved aside by rivals

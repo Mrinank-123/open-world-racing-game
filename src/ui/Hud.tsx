@@ -524,6 +524,12 @@ function RaceView({ hud, game, onPause, touch, lines }: { hud: HudState; game: G
             <span className={`shrink-0 tabular-nums ${b.status === "finished" ? "text-emerald-300" : b.status === "racing" ? "text-white/65" : "text-rose-300"}`}>{b.gap}</span>
           </div>
         ))}
+        <div className="mt-1 flex flex-wrap gap-x-2 gap-y-1 border-t border-white/10 pt-1 text-[9px] font-bold uppercase tracking-wider text-white/50">
+          <span>{r.difficulty ?? "normal"} AI</span>
+          <span className={r.assist ? "text-teal-300" : ""}>assist {r.assist ? `${r.assist > 0 ? "+" : ""}${Math.round(r.assist * 100)}%` : "off"}</span>
+          {r.battle && <span className="text-rose-300">battle</span>}
+          {!!r.overtakes && <span className="text-amber-300">+{r.overtakes} passes</span>}
+        </div>
       </div>
 
       {/* position, lap, clock */}
@@ -543,6 +549,7 @@ function RaceView({ hud, game, onPause, touch, lines }: { hud: HudState; game: G
           </div>
         </div>
         {r.ends > 0 && <p className="throb chip rounded-full px-4 py-1 font-display text-sm font-bold text-amber-300">WINNER IS HOME — {r.ends}s TO FINISH</p>}
+        {r.startNote && <p className="chip rounded-full px-4 py-1 font-display text-xs font-bold text-amber-200">{r.startNote}</p>}
       </div>
 
       {/* circuit map */}

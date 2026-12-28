@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import type { Game } from "../game/engine";
 import { CAREER_RIVALS, careerMeta, eventRequirementText, eventUnlocked } from "../game/career";
+import { CHAMPIONSHIPS, championshipReward } from "../game/championships";
 import { KIND_ICON, KIND_LABEL, MISSIONS, type Mission } from "../game/missions";
 import type { Progress } from "../game/progress";
 import { CARS } from "../game/vehicles";
@@ -29,9 +30,9 @@ interface Props {
   onStart: (o?: StartOpts) => void; onGarage: () => void; onBack: () => void;
 }
 
-export function CareerPanel({ progress, inCrew, onStart, onGarage, onBack }: Props) {
+export function CareerPanel({ game, progress, inCrew, onStart, onGarage, onBack }: Props) {
   useSyncExternalStore(progress.subscribe, progress.getVersion);
-  const [tab, setTab] = useState<"events" | "rivals" | "history">("events");
+  const [tab, setTab] = useState<"events" | "rivals" | "championships" | "history">("events");
   const [category, setCategory] = useState<Category>("all");
   const [selectedRival, setSelectedRival] = useState(CAREER_RIVALS[0].id);
   const d = progress.data, lp = progress.levelProgress();
@@ -97,6 +98,29 @@ export function CareerPanel({ progress, inCrew, onStart, onGarage, onBack }: Pro
     </div>
   </>;
 
+  const championshipsTab = <>
+    <p className="mt-3 text-xs leading-relaxed text-white/55">Multi-race titles use the same circuits and career economy. Rounds are saved in order; a completed title can be claimed once.</p>
+    <div className="mt-3 space-y-3">{CHAMPIONSHIPS.map((def) => {
+      const available = progress.championshipAvailable(def.id), save = d.championships[def.id];
+      const standings = progress.championshipStandings(def.id), current = save && !save.completed ? def.rounds[Math.min(save.nextRound, def.rounds.length - 1)] : null;
+      const finalPosition = save?.completed ? standings.find((row) => row.id === "player")?.position ?? save.finalPosition : 0;
+      const titleReward = save?.completed ? championshipReward(def, finalPosition) : null;
+      return <article key={def.id} className="rounded-2xl border border-white/10 bg-white/5 p-3">
+        <div className="flex items-start justify-between gap-2"><div><p className="font-display text-lg font-bold italic">{def.name}</p><p className="text-xs text-white/50">{def.subtitle}</p></div><span className="rounded-full bg-amber-300/10 px-2 py-1 text-[10px] font-bold text-amber-200">LV {def.level}</span></div>
+        <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] text-white/55">{def.rounds.map((round, i) => <span key={`${round.name}-${i}`} className={`rounded-full px-2 py-1 ${save && i < save.nextRound ? "bg-emerald-400/10 text-emerald-200" : "bg-white/5"}`}>{i + 1}. {round.name} • {round.laps} laps</span>)}</div>
+        {current && <p className="mt-2 rounded-lg bg-cyan-400/10 px-2 py-1.5 text-xs text-cyan-200">Next: {current.name} — {current.brief}</p>}
+        {!available?.unlocked && <p className="mt-2 rounded-lg bg-amber-400/10 px-2 py-1.5 text-xs text-amber-200">🔒 {available?.reason}</p>}
+        {standings.length > 0 && <div className="mt-3 space-y-1">{standings.map((row) => <div key={row.id} className="flex items-center gap-2 rounded-lg bg-black/25 px-2.5 py-1.5 text-xs"><span className="w-5 font-display font-bold text-white/45">P{row.position}</span><span className="min-w-0 flex-1 truncate font-display font-bold">{row.name}{row.id === "player" ? " (YOU)" : ""}</span><span className="text-amber-300">{row.points} pts</span><span className="text-[10px] text-white/40">{row.wins}W • {row.podiums} podiums</span></div>)}</div>}
+        <div className="mt-3 flex gap-2">
+          {save?.completed ? <button disabled={save.rewardClaimed} onClick={() => game.claimChampionship(def.id)} className="flex-1 rounded-xl bg-gradient-to-r from-amber-400 to-rose-500 py-2 font-display text-xs font-bold text-slate-950 disabled:from-white/10 disabled:to-white/10 disabled:text-white/35">{save.rewardClaimed ? "TITLE REWARD CLAIMED" : `CLAIM TITLE • ${money(titleReward?.cash ?? 0)} + ${titleReward?.reputation ?? 0} REP`}</button>
+            : <button disabled={!available?.unlocked || inCrew} onClick={() => onStart({ championship: { id: def.id } })} className="flex-1 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 py-2 font-display text-xs font-bold text-slate-950 disabled:from-white/10 disabled:to-white/10 disabled:text-white/35">{save ? `RESUME ROUND ${Math.min(save.nextRound + 1, def.rounds.length)}` : "START CHAMPIONSHIP"}</button>}
+          {save?.completed && <span className="grid place-items-center rounded-xl bg-white/5 px-3 text-xs text-white/50">P{save.finalPosition} • {save.standings.player?.points ?? 0} pts</span>}
+        </div>
+      </article>;
+    })}</div>
+    {d.championshipHistory.length > 0 && <div className="mt-4"><p className="font-display text-xs font-bold uppercase tracking-[0.25em] text-teal-300">Title history</p><div className="mt-2 space-y-1.5">{[...d.championshipHistory].reverse().slice(0, 12).map((entry) => <div key={entry.id} className="rounded-xl bg-white/5 px-3 py-2 text-xs"><div className="flex justify-between gap-2"><span className="font-display font-bold">{entry.name} • P{entry.position}</span><span className="text-emerald-300">+${entry.cash.toLocaleString()}</span></div><p className="mt-1 text-white/45">{new Date(entry.completedAt).toLocaleDateString()} • {entry.points} points • +{entry.reputation} rep</p></div>)}</div></div>}
+  </>;
+
   const historyTab = <>
     <div className="mt-3 grid grid-cols-3 gap-2">{[
       ["Events", `${completed}/${MISSIONS.length}`], ["Rivals", `${defeated}/${CAREER_RIVALS.length}`], ["Cars", `${d.owned.length}/${CARS.length}`],
@@ -114,8 +138,8 @@ export function CareerPanel({ progress, inCrew, onStart, onGarage, onBack }: Pro
       <div className="mt-3 flex items-center gap-2"><Meter value={lp.frac} /><span className="w-20 text-right text-[10px] tabular-nums text-white/50">{lp.into}/{lp.need} XP</span></div>
       <div className="mt-3 grid grid-cols-3 gap-2 text-center"><div><p className="font-display text-lg font-bold">{completed}</p><p className="text-[10px] text-white/45">events won</p></div><div><p className="font-display text-lg font-bold">{defeated}</p><p className="text-[10px] text-white/45">rivals beaten</p></div><div><p className="font-display text-lg font-bold">{d.career.milestones.length}</p><p className="text-[10px] text-white/45">milestones</p></div></div>
     </div>
-    <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-white/5 p-1">{(["events", "rivals", "history"] as const).map((id) => <button key={id} onClick={() => setTab(id)} className={`rounded-lg py-2 font-display text-xs font-bold capitalize ${tab === id ? "bg-amber-400 text-slate-950" : "text-white/55 hover:bg-white/10"}`}>{id === "events" ? "⚑ Events" : id === "rivals" ? "⚔ Rivals" : "▤ History"}</button>)}</div>
-    {tab === "events" ? eventsTab : tab === "rivals" ? rivalsTab : historyTab}
+    <div className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-white/5 p-1">{(["events", "rivals", "championships", "history"] as const).map((id) => <button key={id} onClick={() => setTab(id)} className={`rounded-lg py-2 font-display text-[11px] font-bold capitalize ${tab === id ? "bg-amber-400 text-slate-950" : "text-white/55 hover:bg-white/10"}`}>{id === "events" ? "⚑ Events" : id === "rivals" ? "⚔ Rivals" : id === "championships" ? "🏆 Titles" : "▤ History"}</button>)}</div>
+    {tab === "events" ? eventsTab : tab === "rivals" ? rivalsTab : tab === "championships" ? championshipsTab : historyTab}
     <p className="mt-4 text-center text-[10px] leading-relaxed text-white/35">Progress is saved in this browser after real gameplay. Replays pay a reduced reward; police bounties are limited to one paid escape per UTC day.</p>
   </div>;
 }

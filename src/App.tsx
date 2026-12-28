@@ -203,6 +203,23 @@ export default function App() {
     setWorldMapOpen(false);
     game.setPaused(false);
     const info = o.info;
+    if (o.championship) {
+      if (crew.online) return;
+      game.bankRun();
+      override.current = { mode: "mission" };
+      bestAtStart.current = progress.data.best;
+      setPreview(null);
+      game.applySettings({ ...settingsRef.current, mode: "mission" });
+      game.unlockAudio();
+      lastStart.current = o;
+      // Always resume the saved next round; a stale retry button cannot replay a
+      // completed round or manufacture another championship payout.
+      if (game.startChampionshipRound(o.championship.id)) {
+        setHud(game.getHud());
+        setScreen("game");
+      }
+      return;
+    }
     const ov: Partial<Settings> = info ? { mode: info.mode, difficulty: info.difficulty, timeOfDay: info.timeOfDay, weather: info.weather } : o.mission ? { mode: "mission" } : o.mode ? { mode: o.mode } : {};
     override.current = Object.keys(ov).length ? ov : null;
     bestAtStart.current = progress.data.best;
@@ -301,6 +318,17 @@ export default function App() {
     }
   }, [game, crew, progress]);
 
+  const retry = () => {
+    const championship = lastStart.current.championship;
+    if (championship && progress.championship(championship.id)?.completed) toMenu("career");
+    else start(lastStart.current);
+  };
+  const leaveResults = () => lastStart.current.championship ? toMenu("career") : toMenu();
+  const claimChampionship = (id: string) => {
+    game?.claimChampionship(id);
+    setStats((current) => current ? { ...current } : current);
+  };
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#05070c] text-white">
       <div ref={mount} className="absolute inset-0" />
@@ -320,7 +348,7 @@ export default function App() {
       )}
       {game && screen === "results" && stats && (stats.result === "race"
         ? <RaceResults net={crew} session={session} stats={stats} onLobby={() => toMenu("race")} />
-        : <Results stats={stats} isBest={isBest} net={crew} onAgain={() => start(lastStart.current)} onMenu={() => toMenu()} />)}
+        : <Results stats={stats} isBest={isBest} net={crew} onAgain={retry} onMenu={leaveResults} onClaimChampionship={claimChampionship} />)}
       {game && <Toasts toasts={toasts} inGame={screen === "game"} />}
     </div>
   );

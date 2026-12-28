@@ -3,7 +3,7 @@ import type { Game } from "../game/engine";
 import { CARS } from "../game/vehicles";
 import { ACHIEVEMENTS, type Progress } from "../game/progress";
 import { MEDAL_ICON, MEDAL_NAME, PART_SPOTS, medalFor } from "../game/activities";
-import type { CarId, Difficulty, Mode, Quality, Settings, TimeOfDay, Weather } from "../game/types";
+import type { CarId, Difficulty, Mode, Quality, RaceDifficulty, Settings, TimeOfDay, Weather } from "../game/types";
 import { MAX_CREW, SLOT_COLORS, type Net } from "../net/net";
 import { Logo, money } from "./shared";
 import { RacePanel } from "./Race";
@@ -17,7 +17,7 @@ import { appearanceFromSettings } from "../game/garage";
 import { GaragePanel } from "./Garage";
 
 export type Page = "home" | "career" | "missions" | "race" | "modes" | "garage" | "challenges" | "achievements" | "crew" | "settings";
-export interface StartOpts { spawn?: { x: number; z: number; yaw: number }; mode?: Mode; mission?: string; navigate?: string }
+export interface StartOpts { spawn?: { x: number; z: number; yaw: number }; mode?: Mode; mission?: string; navigate?: string; championship?: { id: string; round?: number } }
 
 const MODES: { id: Mode; name: string; text: string; icon: string }[] = [
   { id: "freeroam", name: "Open World", text: "Explore Calder Bay freely. Patrols start a chase if you cause trouble.", icon: "🌴" },
@@ -262,6 +262,13 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
       <Label>Police difficulty</Label>
       <Choice<Difficulty> disabled={waiting} value={settings.difficulty} options={[["rookie", "Rookie"], ["pro", "Pro"], ["legend", "Legend"]]} onPick={(difficulty) => set({ difficulty })} />
       <p className="mt-1 text-xs text-white/40">Police also get tougher as your level rises.</p>
+      <Label>Solo AI difficulty</Label>
+      <Choice<RaceDifficulty> disabled={waiting} value={settings.raceDifficulty ?? "normal"} options={[["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"], ["expert", "Expert"]]} onPick={(raceDifficulty) => set({ raceDifficulty })} />
+      <p className="mt-1 text-xs text-white/40">Changes rival pace and personality behaviour in solo career circuits and championships.</p>
+      <button onClick={() => set({ raceAssist: !(settings.raceAssist ?? true) })} className={`mt-3 flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left ${settings.raceAssist ?? true ? "border-teal-400/50 bg-teal-500/10" : "border-white/10 bg-white/5"}`}>
+        <span><span className="block font-display text-sm font-bold">Rival driving assist</span><span className="text-xs text-white/50">Gentle pace correction around you; never changes physics directly.</span></span>
+        <span className={`font-display text-sm font-bold ${settings.raceAssist ?? true ? "text-teal-300" : "text-white/45"}`}>{settings.raceAssist ?? true ? "ON" : "OFF"}</span>
+      </button>
       <button onClick={() => set({ policeRaces: !settings.policeRaces })} className={`mt-3 flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-left ${settings.policeRaces ? "border-rose-400/50 bg-rose-500/10" : "border-white/10 bg-white/5"}`}>
         <span><span className="block font-display text-sm font-bold">Police in street races</span><span className="text-xs text-white/50">Optional ambient pressure; scripted escapes always run.</span></span>
         <span className={`font-display text-sm font-bold ${settings.policeRaces ? "text-rose-300" : "text-white/45"}`}>{settings.policeRaces ? "ON" : "OFF"}</span>

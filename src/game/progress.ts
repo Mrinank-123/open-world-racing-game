@@ -1,10 +1,15 @@
 import { CARS } from "./vehicles";
 import { MISSIONS } from "./missions";
+import { CAREER_RIVALS } from "./career";
 import {
   RIM_COLORS, UPGRADE_COST, UPGRADE_KEYS, UPGRADE_LABEL, appearanceFromSettings, defaultAppearance,
   canonicalUpgradeKey, normalizeAppearanceForBody, normalizeUpgrades, upgradeLevel, withUpgradeLevel, type UpgradeInput, type UpgradeKey,
 } from "./garage";
-import type { CarAppearance, CarId, Difficulty, Mode, Quality, RunStats, Settings, TimeOfDay, Upgrades, Weather, WorldEventKind } from "./types";
+import type { CarAppearance, CarId, Difficulty, Mode, Quality, RaceDifficulty, RunStats, Settings, TimeOfDay, Upgrades, Weather, WorldEventKind } from "./types";
+import {
+  CHAMPIONSHIPS, championshipById, championshipPoints, championshipResultsValid, championshipReward, championshipStandings, championshipUnlocked,
+  createChampionshipSave, normalizeChampionshipSave, type ChampionshipHistory, type ChampionshipResult, type ChampionshipSave, type ChampionshipStanding,
+} from "./championships";
 
 export { RIM_COLORS, UPGRADE_COST, UPGRADE_KEYS, UPGRADE_LABEL };
 export type { UpgradeKey };
@@ -14,7 +19,7 @@ const OLD_STORE = "fugitive-coast-save";
 const CAR_IDS = new Set<CarId>(["vesper", "kestrel", "brutus", "meridian", "bastion", "halcyon"]);
 
 interface CarSave { upgrades: Upgrades; color: string; rim: number; rimColor: string; appearance: CarAppearance }
-interface Prefs { mode: Mode; difficulty: Difficulty; timeOfDay: TimeOfDay; weather: Weather; traffic: number; policeRaces: boolean; quality: Quality; master: number; music: number; sfx: number; shake: number }
+interface Prefs { mode: Mode; difficulty: Difficulty; raceDifficulty: RaceDifficulty; raceAssist: boolean; timeOfDay: TimeOfDay; weather: Weather; traffic: number; policeRaces: boolean; quality: Quality; master: number; music: number; sfx: number; shake: number }
 export interface PurchaseRecord {
   id: string; kind: "car" | "upgrade"; carId: CarId; key?: UpgradeKey; name: string; cost: number; at: number;
 }
@@ -45,6 +50,8 @@ export interface SaveData {
   v: 2; name: string; cash: number; xp: number; reputation: number; sel: CarId; owned: CarId[]; cars: Partial<Record<CarId, CarSave>>; prefs: Prefs;
   stats: Record<string, number>; ach: Record<string, number>; rec: Record<string, number>; parts: string[]; found: string[]; best: number;
   career: CareerSave; world: WorldSave; races: CareerRace[]; purchases: PurchaseRecord[];
+  /** Persistent multi-race championships, separate from single-event career records. */
+  championships: Record<string, ChampionshipSave>; championshipHistory: ChampionshipHistory[];
 }
 export interface Notice { kind: "achievement" | "level" | "reward"; title: string; sub: string }
 
@@ -94,12 +101,12 @@ const emptyWorld = (): WorldSave => ({ events: {} });
 const defaults = (): SaveData => ({
   v: 2, name: `Driver${100 + Math.floor(Math.random() * 900)}`, cash: 2500, xp: 0, reputation: 0, sel: "vesper", owned: ["vesper"], cars: {},
   prefs: {
-    mode: "freeroam", difficulty: "pro", timeOfDay: "golden", weather: "clear", traffic: 0.5, policeRaces: false,
+    mode: "freeroam", difficulty: "pro", raceDifficulty: "normal", raceAssist: true, timeOfDay: "golden", weather: "clear", traffic: 0.5, policeRaces: false,
     quality: typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? "low" : (navigator.hardwareConcurrency || 4) >= 8 ? "high" : "medium",
     master: 0.9, music: 0.7, sfx: 0.9, shake: 1,
   },
   stats: {}, ach: {}, rec: {}, parts: [], found: [], best: 0,
-  career: emptyCareer(), world: emptyWorld(), races: [], purchases: [],
+  career: emptyCareer(), world: emptyWorld(), races: [], purchases: [], championships: {}, championshipHistory: [],
 });
 
 const object = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
@@ -108,7 +115,7 @@ const nonNegative = (v: unknown, fallback = 0) => Math.max(0, number(v, fallback
 const stringList = (v: unknown) => Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string"))] : [];
 const choice = <T extends string>(v: unknown, values: readonly T[], fallback: T): T => values.includes(v as T) ? v as T : fallback;
 const clampNumber = (v: unknown, fallback: number, min: number, max: number) => Math.max(min, Math.min(max, number(v, fallback)));
-const SAVE_KEYS = ["v", "name", "cash", "xp", "reputation", "owned", "sel", "cars", "prefs", "stats", "ach", "rec", "parts", "found", "best", "career", "world", "races", "purchases", "rep"] as const;
+const SAVE_KEYS = ["v", "name", "cash", "xp", "reputation", "owned", "sel", "cars", "prefs", "stats", "ach", "rec", "parts", "found", "best", "career", "world", "races", "purchases", "championships", "championshipHistory", "rep"] as const;
 const looksLikeSave = (value: unknown): boolean => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const save = value as Record<string, unknown>;
@@ -120,6 +127,8 @@ function normalizePrefs(value: unknown, base: Prefs): Prefs {
   return {
     mode: choice(p.mode, ["freeroam", "pursuit", "checkpoint", "mission", "race"] as const, base.mode),
     difficulty: choice(p.difficulty, ["rookie", "pro", "legend"] as const, base.difficulty),
+    raceDifficulty: choice(p.raceDifficulty, ["easy", "normal", "hard", "expert"] as const, base.raceDifficulty),
+    raceAssist: typeof p.raceAssist === "boolean" ? p.raceAssist : base.raceAssist,
     timeOfDay: choice(p.timeOfDay, ["day", "golden", "night", "cycle"] as const, base.timeOfDay),
     weather: choice(p.weather, ["clear", "rain", "fog", "dynamic"] as const, base.weather),
     traffic: clampNumber(p.traffic, base.traffic, 0, 1), policeRaces: typeof p.policeRaces === "boolean" ? p.policeRaces : base.policeRaces,
@@ -185,6 +194,30 @@ function normalizePurchases(value: unknown): PurchaseRecord[] {
   }).slice(-100);
 }
 
+function normalizeChampionships(value: unknown): Record<string, ChampionshipSave> {
+  const out: Record<string, ChampionshipSave> = {};
+  for (const [id, raw] of Object.entries(object(value)).slice(0, CHAMPIONSHIPS.length)) {
+    const save = normalizeChampionshipSave(raw);
+    if (save && save.id === id) out[id] = save;
+  }
+  return out;
+}
+
+function normalizeChampionshipHistory(value: unknown): ChampionshipHistory[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw, index) => {
+    const h = object(raw), def = championshipById(typeof h.championshipId === "string" ? h.championshipId : "");
+    if (!def) return [];
+    const position = Math.max(1, Math.floor(nonNegative(h.position, 99)));
+    return [{
+      id: typeof h.id === "string" && h.id ? h.id.slice(0, 120) : `championship-${index}-${nonNegative(h.completedAt)}`,
+      championshipId: def.id, name: typeof h.name === "string" && h.name ? h.name.slice(0, 100) : def.name,
+      position, points: nonNegative(h.points), cash: nonNegative(h.cash), reputation: nonNegative(h.reputation),
+      startedAt: nonNegative(h.startedAt), completedAt: nonNegative(h.completedAt),
+    }];
+  }).slice(-100);
+}
+
 function normalizeSave(value: unknown, base: SaveData): SaveData {
   const s = object(value), owned = stringList(s.owned).filter((id): id is CarId => CAR_IDS.has(id as CarId));
   if (!owned.includes("vesper")) owned.unshift("vesper");
@@ -215,6 +248,7 @@ function normalizeSave(value: unknown, base: SaveData): SaveData {
     owned, sel: owned.includes(s.sel as CarId) ? s.sel as CarId : "vesper", cars, prefs: normalizePrefs(s.prefs, base.prefs),
     stats: { ...numeric(s.stats), level: levelFor(nonNegative(s.xp, base.xp)), carsOwned: owned.length, partsCount: stringList(s.parts).length, foundCount: stringList(s.found).length }, ach: numeric(s.ach), rec: numeric(s.rec), parts: stringList(s.parts), found: stringList(s.found),
     career: normalizeCareer(s.career), world: normalizeWorld(s.world), races, purchases: normalizePurchases(s.purchases),
+    championships: normalizeChampionships(s.championships), championshipHistory: normalizeChampionshipHistory(s.championshipHistory),
   };
 }
 
@@ -476,6 +510,113 @@ export class Progress {
   addReputation(n: number) {
     this.data.reputation = Math.max(0, this.data.reputation + Math.round(n));
     this.touch();
+  }
+
+  // ------------------------------------------------------------------ championships
+  championship(id: string): ChampionshipSave | null {
+    return this.data.championships[id] ?? null;
+  }
+
+  championshipAvailable(id: string): { def: NonNullable<ReturnType<typeof championshipById>>; unlocked: boolean; reason: string | null } | null {
+    const def = championshipById(id);
+    if (!def) return null;
+    const unlocked = championshipUnlocked(def, this.level, Object.fromEntries(Object.entries(this.data.championships).map(([key, save]) => [key, save.completed])));
+    const prerequisite = def.requiresChampionship && !this.data.championships[def.requiresChampionship]?.completed
+      ? `Finish ${championshipById(def.requiresChampionship)?.name ?? def.requiresChampionship}` : null;
+    return { def, unlocked, reason: !unlocked ? prerequisite ?? `Reach career level ${def.level}` : null };
+  }
+
+  /** Start or resume a championship. Completed seasons are immutable and cannot be farmed. */
+  startChampionship(id: string, now = Date.now()): ChampionshipSave | null {
+    const available = this.championshipAvailable(id);
+    if (!available?.unlocked) return null;
+    const existing = this.data.championships[id];
+    if (existing) return existing;
+    const names = Object.fromEntries(CAREER_RIVALS.map((rival) => [rival.id, rival.name]));
+    const save = createChampionshipSave(available.def, this.data.name, names, now);
+    this.data.championships[id] = save;
+    this.touch();
+    return save;
+  }
+
+  /**
+   * Record one locally validated circuit result. The expected next round and a
+   * complete, unique grid are mandatory; client-supplied points are never trusted.
+   */
+  recordChampionshipRound(id: string, round: number, input: ChampionshipResult[], now = Date.now()): ChampionshipSave | null {
+    const def = championshipById(id), save = this.data.championships[id];
+    if (!def || !save || save.completed || round !== save.nextRound || round < 0 || round >= def.rounds.length) return null;
+    if (save.rounds.length !== round || save.rounds.some((entry, index) => entry.round !== index)) return null;
+    if (!championshipResultsValid(def, input)) return null;
+    const expected = new Set(["player", ...def.roster]);
+    if (Object.keys(save.standings).length !== expected.size || [...expected].some((id) => !save.standings[id])) return null;
+    const results: ChampionshipResult[] = input.map((r) => ({
+      id: r.id, name: save.standings[r.id].name, position: r.position,
+      points: r.status === "finished" ? championshipPoints(r.position) : 0,
+      time: Math.round(r.time * 1000) / 1000, bestLap: Math.round(r.bestLap * 1000) / 1000, lastLap: Math.round(r.lastLap * 1000) / 1000,
+      status: r.status,
+    })).sort((a, b) => a.position - b.position);
+    for (const result of results) {
+      const standing = save.standings[result.id];
+      standing.points += result.points;
+      if (result.status === "finished" && result.position === 1) standing.wins++;
+      if (result.status === "finished" && result.position <= 3) standing.podiums++;
+    }
+    save.rounds.push({ round, at: now, playerPosition: results.find((r) => r.id === "player")!.position, results });
+    save.nextRound = round + 1;
+    if (save.nextRound >= def.rounds.length) {
+      save.completed = true;
+      save.finalPosition = championshipStandings(save).find((r) => r.id === "player")?.position ?? 99;
+    }
+    this.touch();
+    return save;
+  }
+
+  /** Claim a finished title once, using the existing cash/reputation economy. */
+  claimChampionship(id: string, now = Date.now()): { cash: number; reputation: number } | null {
+    const def = championshipById(id), save = this.data.championships[id];
+    if (!def || !save?.completed || save.rewardClaimed || save.nextRound !== def.rounds.length || save.rounds.length !== def.rounds.length) return null;
+    for (let index = 0; index < save.rounds.length; index++) {
+      const entry = save.rounds[index];
+      if (!entry || entry.round !== index || !Number.isFinite(entry.at) || entry.at < 0 || !championshipResultsValid(def, entry.results)) return null;
+      const player = entry.results.find((row) => row.id === "player");
+      if (!player || entry.playerPosition !== player.position) return null;
+    }
+    const normalized = normalizeChampionshipSave(save);
+    if (!normalized?.completed || normalized.rewardClaimed || normalized.nextRound !== def.rounds.length) return null;
+    const expected = new Set(["player", ...def.roster]);
+    if (Object.keys(save.standings).length !== expected.size) return null;
+    for (const id of expected) {
+      const actual = save.standings[id], reconstructed = normalized.standings[id];
+      if (!actual || !reconstructed || actual.points !== reconstructed.points || actual.wins !== reconstructed.wins || actual.podiums !== reconstructed.podiums) return null;
+    }
+    const standing = championshipStandings(normalized).find((row) => row.id === "player");
+    if (!standing || standing.position < 1 || standing.position > expected.size || save.finalPosition !== standing.position) return null;
+    const position = standing.position;
+    const { cash, reputation } = championshipReward(def, position);
+    // Mark first: a re-entrant notification or a second click cannot pay twice.
+    save.rewardClaimed = true;
+    save.finalPosition = position;
+    this.data.cash += cash;
+    this.data.reputation += reputation;
+    this.stat("championships", 1);
+    this.milestone(`championship:${id}`, def.name);
+    if (position === 1) this.milestone(`champion:${id}`, `${def.name} champion`);
+    const historyId = `${id}:${save.startedAt}`;
+    if (!this.data.championshipHistory.some((h) => h.id === historyId)) {
+      this.data.championshipHistory.push({
+        id: historyId, championshipId: id, name: def.name, position, points: save.standings.player?.points ?? 0,
+        cash, reputation, startedAt: save.startedAt, completedAt: now,
+      });
+      this.data.championshipHistory = this.data.championshipHistory.slice(-100);
+    }
+    this.touch();
+    return { cash, reputation };
+  }
+
+  championshipStandings(id: string): (ChampionshipStanding & { position: number })[] {
+    const save = this.data.championships[id];
+    return save ? championshipStandings(save) : [];
   }
 
   // ------------------------------------------------------------------ career progression

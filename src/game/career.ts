@@ -1,9 +1,9 @@
 import { MISSIONS, type CareerEventMeta, type Mission, type Rival } from "./missions";
 import type { Progress } from "./progress";
-import type { BodyStyle, CarId } from "./types";
+import type { BodyStyle, CarId, RivalPersonality } from "./types";
 import { CARS } from "./vehicles";
 
-export type RivalPersonality = "aggressive" | "technical" | "speed" | "defensive" | "balanced";
+export type { RivalPersonality } from "./types";
 export interface RivalProfile {
   id: string; name: string; title: string; carId: CarId; body: BodyStyle; color: number; skill: number;
   personality: RivalPersonality; reputation: number; bio: string; behavior: string;
