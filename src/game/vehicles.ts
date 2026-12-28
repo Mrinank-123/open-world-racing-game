@@ -96,7 +96,7 @@ interface Ring { z: number; half: Pt[] } // half section [x, y], bottom centre -
 function loft(rings: Ring[], groups: number, pick: (edge: number, z: number) => number) {
   const out = Array.from({ length: groups }, () => new MeshData());
   type P = [number, number, number];
-  const U: [number, number] = [0, 0];
+  const uv = (p: P): [number, number] => [(p[0] + p[2]) * 0.75, p[2] * 0.55 + p[1] * 0.35];
   const n = rings[0].half.length;
   const full = (r: Ring) => {
     const pts: P[] = r.half.map(([x, y]) => [x, y, r.z]);
@@ -110,7 +110,9 @@ function loft(rings: Ring[], groups: number, pick: (edge: number, z: number) => 
     const m = prev.length;
     for (let k = 0; k < m; k++) {
       const k2 = (k + 1) % m;
-      out[pick(k < n - 1 ? k : m - 1 - k, zm)].quad(prev[k], prev[k2], cur[k2], cur[k], U, U, U, U);
+      out[pick(k < n - 1 ? k : m - 1 - k, zm)].quad(
+        prev[k], prev[k2], cur[k2], cur[k], uv(prev[k]), uv(prev[k2]), uv(cur[k2]), uv(cur[k]),
+      );
     }
     prev = cur;
   }
@@ -120,8 +122,8 @@ function loft(rings: Ring[], groups: number, pick: (edge: number, z: number) => 
     const g = out[pick(-1, r.z)];
     for (let k = 0; k < ring.length; k++) {
       const a = ring[k], b = ring[(k + 1) % ring.length];
-      if (front) g.tri(c, a, b, U, U, U);
-      else g.tri(c, b, a, U, U, U);
+      if (front) g.tri(c, a, b, uv(c), uv(a), uv(b));
+      else g.tri(c, b, a, uv(c), uv(b), uv(a));
     }
   };
   cap(rings[0], false);

@@ -1,7 +1,8 @@
 /** Builds everything outside the original downtown: roads, terrain and the five new districts. */
 import * as THREE from "three";
 import type { City } from "./city";
-import { MeshData, box, cyl, facadeGeo, gableRoof, planeGeo } from "./geo";
+import { MeshData, box, cyl, gableRoof, planeGeo } from "./geo";
+import { buildTowerArchitecture, preserveRoofCapRandom } from "./architecture";
 import { CORE_HALF, WORLD, terrainHeight, type Edge, type RoadPoint } from "./roads";
 import { rng, textSign } from "./textures";
 import type { BodyStyle } from "./types";
@@ -376,11 +377,14 @@ function commercial(city: City) {
       const bw = w - 24, bd = 32, bz = z0 + 16 + bd / 2;
       if (free(city, cx, bz, bw, bd, 5)) {
         const h = 9 + r() * 4;
-        b.add("modern", facadeGeo(bw, h, bd, 13.2, 13.2), cx, 0, bz, 0, 0xe4e0d8);
-        b.add("roof", planeGeo(bw, bd, 8), cx, h + 0.01, bz, 0, 0x777b80);
-        b.add("solid", box(bw + 0.6, 1.2, bd + 0.6), cx, h, bz, 0, pick(r, PAINT));
+        // Keep the legacy paint/shopfront draw order for the surrounding streets.
+        const paint = pick(r, PAINT);
+        const floors = Math.max(3, Math.round(h / 3.3));
         city.shopRing(cx, bz, bw, bd, r, [0, 1]);
-        sign(city, name, bg, "#ffffff", cx, h - 2.2, bz + bd / 2 + 0.5, 0, Math.min(34, bw * 0.6));
+        const top = buildTowerArchitecture(city, { x: cx, z: bz, w: bw, d: bd, floors, style: "modern", face: [0, 1], tint: 0xe4e0d8, base: 0, hero: true });
+        b.add("solid", box(bw + 0.6, 1.2, bd + 0.6), cx, top, bz, 0, paint);
+        sign(city, name, bg, "#ffffff", cx, top - 2.2, bz + bd / 2 + 0.5, 0, Math.min(34, bw * 0.6));
+        // The original commercial collision height was based on the continuous h.
         solid(city, cx, bz, bw + 0.8, bd + 0.8, h + 1, "#b08a9a");
       }
       for (const row of [z1 - 40, z1 - 25]) {
@@ -440,15 +444,15 @@ function residential(city: City) {
 
 // ------------------------------------------------------------------ coast
 function coast(city: City) {
-  const b = city.batch, r = rng(6004);
-  for (const [x, z, w, d] of [[575, -96, 140, 130], [575, 96, 140, 130], [520, -205, 70, 40], [520, 208, 70, 40], [640, 0, 60, 90]]) b.add("grass", planeGeo(w, d, 6), x, -0.01 + (w % 3) * 0.002, z);
-  b.add("sand", planeGeo(260, 470, 7), 575, -0.025, 0);
+  const r = rng(6004);
+  // Pelican Key's sand and grass caps are shaped in coast.ts. The old
+  // rectangular underlays extended into the water and across bridge channels.
   const hotel = (x: number, z: number, floors: number) => {
     const w = 26.4, d = 19.8;
     if (!free(city, x, z, w, d, 6)) return;
     city.shopRing(x, z, w, d, r, [-1, 0]);
-    b.add("modern", facadeGeo(w, floors * 3.3, d, 13.2, 13.2), x, 4.36, z, 0, 0xfff1e0);
-    city.roofCap(x, z, w, d, 4.36 + floors * 3.3, r, false);
+    preserveRoofCapRandom(r, 4.36 + floors * 3.3, false);
+    buildTowerArchitecture(city, { x, z, w, d, floors, style: "modern", face: [-1, 0], tint: 0xfff1e0, base: 4.36, hero: floors >= 8 });
     solid(city, x, z, w, d, 4.4 + floors * 3.3, "#d8b9a0");
   };
   hotel(540, -104, 7);

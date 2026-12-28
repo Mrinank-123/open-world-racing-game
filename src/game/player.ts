@@ -187,6 +187,11 @@ export class Player {
     const surf = (1 - wet * 0.22) * (this.offroad ? 0.7 : 1) * (flat ? 0.6 : 1);
     this.nitroOn = inp.nitro && !inp.handbrake && this.nitro > 0.5 && !this.airborne && vF > -1;
     this.braking = inp.brake && vF > 1;
+    const reverseRequested = inp.brake && !inp.throttle;
+    const reverseAtStart = reverseRequested && startF <= 0;
+    // Keep the legacy simultaneous handbrake/nitro path intact. Only the
+    // ordinary brake-to-reverse path needs the drag/traction correction below.
+    const reverseDrive = reverseAtStart && !inp.handbrake && !inp.nitro && !this.nitroOn;
 
     // Pedal and handbrake envelopes make input changes progressive without
     // introducing a delayed steering response.
@@ -208,10 +213,20 @@ export class Player {
       const aLatNow = 26 * handling * surf * Math.sqrt(stats.grip) * (1 + 0.35 * Math.exp(-speedNow / 25));
       const used = clamp(Math.abs(this.yawRate * speedNow) / aLatNow, 0, 1);
       const traction = 1 - 0.55 * used * used * (1 - 0.45 * this.driftBlend);
+      let reverseAccel = 0;
       if (inp.brake) {
         const brakeDelta = brakePower * this.brakeS * dt;
         if (vF > 0) vF = Math.max(0, vF - brakeDelta);
-        else if (!inp.throttle) vF = Math.max(-12, vF - accel * 0.45 * this.brakeS * dt);
+        else if (reverseAtStart) {
+          if (reverseDrive) {
+            // Ordinary reverse is integrated below, after drag is known.
+            reverseAccel = accel * 0.45 * this.brakeS;
+          } else {
+            // Preserve the original torque/drag ordering for the legacy
+            // simultaneous handbrake/nitro path.
+            vF = Math.max(-12, vF - accel * 0.45 * this.brakeS * dt);
+          }
+        }
       } else if (inp.throttle || this.nitroOn) {
         if (vF < -0.5) {
           vF = Math.min(0, vF + brakePower * 0.7 * dt);
@@ -228,12 +243,23 @@ export class Player {
       const handbrakeDrag = controlled ? lerp(5, 10, clamp(speedNow / 40, 0, 1)) : 18;
       drag += this.handbrakeS * handbrakeDrag;
       if (vF > cap) drag += (vF - cap) * 1.4;
-      vF -= Math.sign(vF) * Math.min(Math.abs(vF), drag * dt);
+      if (reverseDrive) {
+        // Use net reverse torque, with a small engagement floor. Without it,
+        // static/rolling drag can clamp a newly requested reverse velocity back
+        // to zero on grass and dirt. Forward drag and braking are unchanged.
+        const netReverseAccel = Math.max(reverseAccel - drag, 0.5 * this.brakeS);
+        vF = Math.max(-12, vF - netReverseAccel * dt);
+      } else {
+        vF -= Math.sign(vF) * Math.min(Math.abs(vF), drag * dt);
+      }
       // Gravity along the road slope; the existing ground query supplies it.
       if (Math.abs(vF) > 1) {
         const slope = city.ground(this.x + fx * 1.8, this.z + fz * 1.8).y - city.ground(this.x - fx * 1.8, this.z - fz * 1.8).y;
         if (Math.abs(slope) < 1.2 && this.surface !== "walk") vF -= (slope / 3.6) * 8 * dt;
       }
+      // Slope gravity is integrated after the drivetrain cap; keep reverse
+      // bounded on downhill grades as well as on flat ground.
+      if (reverseAtStart && vF < 0) vF = Math.max(-12, vF);
       longitudinalAccel = (vF - startF) / dt;
       // Yaw rotation must not rotate the world velocity by itself. Save the
       // forced velocity now; it is decomposed in the new body frame below.
@@ -247,8 +273,8 @@ export class Player {
       const massFactor = 1 / Math.sqrt(this.spec.mass);
       const speedT = clamp(steerSpeed / 65, 0, 1);
       const responseT = speedT * speedT * (3 - 2 * speedT);
-      let rate = target === 0 ? 9 : lerp(13, 8, responseT);
-      if (opposite) rate *= 1.22;
+      let rate = target === 0 ? 10 : lerp(11.5, 8.5, responseT);
+      if (opposite) rate *= 1.28;
       rate *= massFactor;
       this.steer += (target - this.steer) * (1 - Math.exp(-rate * dt));
       const angleT = clamp(steerSpeed / 70, 0, 1);
@@ -367,7 +393,10 @@ export class Player {
         const directZ = this.vz * directDecay;
         this.vx = lerp(alignedX, directX, directBlend);
         this.vz = lerp(alignedZ, directZ, directBlend);
-      } else {
+      } else if (!reverseDrive) {
+        // Passive low-speed settling must not oppose an active reverse request;
+        // on high-drag surfaces it can otherwise trap the car just below the
+        // alignment threshold forever.
         this.vx *= Math.exp(-1.2 * dt);
         this.vz *= Math.exp(-1.2 * dt);
       }

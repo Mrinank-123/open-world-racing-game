@@ -40,6 +40,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 type PartName =
   | "torso" | "hips" | "neck" | "head" | "hairS" | "hairL" | "upper" | "fore" | "hand"
   | "thigh" | "shin" | "shoe" | "cap" | "vest" | "belt" | "badge";
+const PERSON_INSTANCE_COUNT: Partial<Record<PartName, number>> = { upper: 2, fore: 2, hand: 2, thigh: 2, shin: 2, shoe: 2 };
 type DogPart = "body" | "chest" | "saddle" | "neck" | "head" | "snout" | "nose" | "ear" | "leg" | "tail" | "collar" | "leash";
 
 const MAX_PEOPLE = 140;
@@ -64,6 +65,8 @@ export class People {
   private tv2 = new THREE.Vector3();
   private ts = new THREE.Vector3();
   private fwd = new THREE.Vector3();
+  private leashDir = new THREE.Vector3();
+  private pedestrianBuffer: Person[] = [];
   private time = 0;
   private night = 0;
   private activity = 0.5;
@@ -245,9 +248,14 @@ export class People {
     this.ambience = enabled;
   }
 
-  /** Only civilians not hidden by the ambience layer are traffic obstacles. */
+  /** Visible people who are not hidden by the ambience layer are traffic obstacles. */
   pedestrians() {
-    return this.people.filter((p) => p.active && this.crowdVisible(p));
+    // Traffic consumes this synchronously. Reuse the result buffer instead of
+    // allocating and retaining a new filtered array on every world update.
+    const out = this.pedestrianBuffer;
+    out.length = 0;
+    for (const p of this.people) if (p.active && this.crowdVisible(p)) out.push(p);
+    return out;
   }
 
   /** Nearby civilians react to a horn, near miss or impact. */
@@ -573,7 +581,7 @@ export class People {
     if (o && d.mode === "follow" && o.active) {
       const hand = this.tv2.set(o.x - Math.cos(o.yaw) * 0.26, ground + 0.86 * o.scale, o.z + Math.sin(o.yaw) * 0.26);
       const neck = this.fwd.set(d.x + Math.sin(d.yaw) * 0.3 * d.scale, ground + 0.62 * d.scale, d.z + Math.cos(d.yaw) * 0.3 * d.scale);
-      const dir = hand.clone().sub(neck);
+      const dir = this.leashDir.copy(hand).sub(neck);
       const len = dir.length();
       if (len < 3) {
         this.tq.setFromUnitVectors(UP, dir.normalize());
@@ -605,10 +613,9 @@ export class People {
       this.pose(p, n, p.y);
       n++;
     }
-    const perPerson: Partial<Record<PartName, number>> = { upper: 2, fore: 2, hand: 2, thigh: 2, shin: 2, shoe: 2 };
-    for (const key of Object.keys(this.parts) as PartName[]) {
-      const im = this.parts[key];
-      im.count = n * (perPerson[key] ?? 1);
+    for (const key in this.parts) {
+      const part = key as PartName, im = this.parts[part];
+      im.count = n * (PERSON_INSTANCE_COUNT[part] ?? 1);
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
     }
@@ -625,9 +632,9 @@ export class People {
       this.poseDog(d, m, d.y);
       m++;
     }
-    for (const key of Object.keys(this.dparts) as DogPart[]) {
-      const im = this.dparts[key];
-      im.count = m * (key === "ear" ? 2 : key === "leg" ? 4 : 1);
+    for (const key in this.dparts) {
+      const part = key as DogPart, im = this.dparts[part];
+      im.count = m * (part === "ear" ? 2 : part === "leg" ? 4 : 1);
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
     }

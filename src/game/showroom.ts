@@ -3,6 +3,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import type { CarModel } from "./vehicles";
 import { box, merge } from "./geo";
 import { disposeObjectTree } from "./resources";
+import { textSign } from "./textures";
 
 /** A studio scene that temporarily owns the real player model, not a second car. */
 export class Showroom {
@@ -12,6 +13,7 @@ export class Showroom {
   private environmentTarget: THREE.WebGLRenderTarget;
   private transition = 0;
   private grid: THREE.Mesh;
+  private environmentMaterials = new Map<THREE.MeshStandardMaterial, THREE.Texture | null>();
 
   constructor(renderer: THREE.WebGLRenderer) {
     this.scene.background = new THREE.Color(0x05070d);
@@ -20,14 +22,30 @@ export class Showroom {
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const room = new RoomEnvironment();
+    // Softboxes are part of the reflection probe, not just visible room lights.
+    // They give paint, glass and chrome long, readable highlights in Garage.
+    const probePanels: THREE.Mesh[] = [];
+    const probeGeometry = new THREE.PlaneGeometry(9, 2.2);
+    for (let i = 0; i < 6; i++) {
+      const panel = new THREE.Mesh(probeGeometry, new THREE.MeshBasicMaterial({
+        color: i % 2 ? 0x6f5f49 : 0x536b7d, side: THREE.DoubleSide,
+      }));
+      const a = (i / 6) * Math.PI * 2;
+      panel.position.set(Math.sin(a) * 12, 5 + (i % 2) * 3, Math.cos(a) * 12);
+      panel.lookAt(0, 0, 0);
+      room.add(panel);
+      probePanels.push(panel);
+    }
     this.environmentTarget = pmrem.fromScene(room, 0.04);
     this.scene.environment = this.environmentTarget.texture;
+    this.scene.environmentIntensity = 0.4;
+    probePanels.forEach((panel) => { panel.geometry.dispose(); (panel.material as THREE.Material).dispose(); });
     room.dispose();
     pmrem.dispose();
 
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(80, 80).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: 0x080d16, roughness: 0.32, metalness: 0.45, envMapIntensity: 0.55 }),
+      new THREE.MeshPhysicalMaterial({ color: 0x050a12, roughness: 0.5, metalness: 0.1, clearcoat: 0, envMapIntensity: 0.1 }),
     );
     floor.position.y = -0.22;
     floor.receiveShadow = true;
@@ -35,7 +53,7 @@ export class Showroom {
 
     const platform = new THREE.Mesh(
       new THREE.CylinderGeometry(4.65, 4.9, 0.2, 64),
-      new THREE.MeshStandardMaterial({ color: 0x101824, roughness: 0.24, metalness: 0.72, envMapIntensity: 0.85 }),
+      new THREE.MeshPhysicalMaterial({ color: 0x09111d, roughness: 0.35, metalness: 0.25, clearcoat: 0.2, clearcoatRoughness: 0.3, envMapIntensity: 0.2 }),
     );
     platform.position.y = -0.1;
     platform.receiveShadow = true;
@@ -59,6 +77,52 @@ export class Showroom {
     this.grid = new THREE.Mesh(gridGeometry, new THREE.MeshBasicMaterial({ color: 0x1b3542, transparent: true, opacity: 0.38, depthWrite: false }));
     this.scene.add(this.grid);
 
+    // A real studio shell gives the camera a coherent place to look, while the
+    // metal ribs and light panels provide scale around the unchanged car model.
+    const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x0d1725, roughness: 0.48, metalness: 0.35, envMapIntensity: 0.35 });
+    const wallParts = [
+      box(26, 9, 0.35, 0, 4.5, -12), box(26, 9, 0.35, 0, 4.5, 12),
+      box(0.35, 9, 24, -12, 4.5, 0), box(0.35, 9, 24, 12, 4.5, 0),
+      box(26, 0.25, 24, 0, 9, 0),
+    ];
+    for (let x = -10; x <= 10; x += 2) {
+      wallParts.push(box(0.09, 8.2, 0.12, x, 4.2, -11.78));
+      wallParts.push(box(0.09, 8.2, 0.12, x, 4.2, 11.78));
+    }
+    for (let z = -10; z <= 10; z += 2) {
+      wallParts.push(box(0.12, 8.2, 0.09, -11.78, 4.2, z));
+      wallParts.push(box(0.12, 8.2, 0.09, 11.78, 4.2, z));
+    }
+    const walls = new THREE.Mesh(merge(wallParts), wallMaterial);
+    walls.receiveShadow = true;
+    this.scene.add(walls);
+    wallParts.forEach((geometry) => geometry.dispose());
+
+    const ribMaterial = new THREE.MeshStandardMaterial({ color: 0x26394d, roughness: 0.3, metalness: 0.7, envMapIntensity: 0.65 });
+    const ribs: THREE.BufferGeometry[] = [];
+    for (let x = -10; x <= 10; x += 4) {
+      ribs.push(box(0.16, 8.4, 0.18, x, 4.2, -11.58));
+      ribs.push(box(0.16, 8.4, 0.18, x, 4.2, 11.58));
+    }
+    const ribMesh = new THREE.Mesh(merge(ribs), ribMaterial);
+    this.scene.add(ribMesh);
+    ribs.forEach((geometry) => geometry.dispose());
+
+    const coolPanel = new THREE.MeshBasicMaterial({ color: 0x6f9fb5 });
+    const warmPanel = new THREE.MeshBasicMaterial({ color: 0xb58a62 });
+    for (const [x, z, material] of [[-4, -3, coolPanel], [4, 3, warmPanel]] as const) {
+      const panel = new THREE.Mesh(box(4.5, 0.09, 0.65, x, 7.4, z), material);
+      this.scene.add(panel);
+      const light = new THREE.SpotLight(material.color, 3.6, 22, Math.PI / 4.5, 0.72, 1.5);
+      light.position.set(x, 7.2, z);
+      light.target.position.set(0, 0.6, 0);
+      this.scene.add(light, light.target);
+    }
+    const signTexture = textSign("VESPER  /  DESIGN STUDIO", "#101b2b", "#9de8ff");
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 1.55), new THREE.MeshBasicMaterial({ map: signTexture }));
+    sign.position.set(0, 7.75, -11.42);
+    this.scene.add(sign);
+
     const stripGeometry = new THREE.BoxGeometry(3.8, 0.035, 0.075);
     const cyan = new THREE.MeshStandardMaterial({ color: 0x35d8ff, emissive: 0x35d8ff, emissiveIntensity: 2.2, roughness: 0.25 });
     const amber = new THREE.MeshStandardMaterial({ color: 0xf0a400, emissive: 0xf0a400, emissiveIntensity: 1.8, roughness: 0.25 });
@@ -70,8 +134,8 @@ export class Showroom {
       this.scene.add(strip);
     }
 
-    this.scene.add(new THREE.HemisphereLight(0xb9e5ff, 0x11121a, 0.75));
-    const key = new THREE.DirectionalLight(0xffffff, 2.0);
+    this.scene.add(new THREE.HemisphereLight(0xb9e5ff, 0x11121a, 0.2));
+    const key = new THREE.DirectionalLight(0xffffff, 0.38);
     key.position.set(4, 8, 5);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -80,14 +144,39 @@ export class Showroom {
     key.shadow.camera.near = 0.5;
     key.shadow.camera.far = 24;
     this.scene.add(key);
-    const cool = new THREE.SpotLight(0x65cfff, 48, 22, Math.PI / 5, 0.55, 1.4);
+    const cool = new THREE.SpotLight(0x65cfff, 6.3, 22, Math.PI / 5, 0.55, 1.4);
     cool.position.set(-5, 6, 4);
     cool.target.position.set(0, 0.7, 0);
     this.scene.add(cool, cool.target);
-    const warm = new THREE.SpotLight(0xffb35c, 40, 22, Math.PI / 5, 0.6, 1.4);
+    const warm = new THREE.SpotLight(0xffb35c, 5.4, 22, Math.PI / 5, 0.6, 1.4);
     warm.position.set(5, 5, -4);
     warm.target.position.set(0, 0.7, 0);
     this.scene.add(warm, warm.target);
+  }
+
+  private restoreEnvironment() {
+    for (const [material, environment] of this.environmentMaterials) {
+      material.envMap = environment;
+      material.needsUpdate = true;
+    }
+    this.environmentMaterials.clear();
+  }
+
+  private useStudioEnvironment(model: CarModel) {
+    this.restoreEnvironment();
+    const materials = new Set<THREE.MeshStandardMaterial>();
+    model.root.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.material) return;
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (material instanceof THREE.MeshStandardMaterial) materials.add(material);
+      }
+    });
+    for (const material of materials) {
+      this.environmentMaterials.set(material, material.envMap);
+      material.envMap = this.environmentTarget.texture;
+      material.needsUpdate = true;
+    }
   }
 
   attach(model: CarModel) {
@@ -101,6 +190,7 @@ export class Showroom {
     this.anchor.position.set(0, 0, 0);
     this.anchor.rotation.set(0, 0, 0);
     this.anchor.scale.setScalar(0.94);
+    this.useStudioEnvironment(model);
     this.transition = 1;
   }
 
@@ -109,6 +199,7 @@ export class Showroom {
     if (this.model === model) {
       this.anchor.remove(model.root);
       parent.add(model.root);
+      this.restoreEnvironment();
     }
     if (this.model === model) this.model = null;
     this.anchor.position.set(0, 0, 0);
@@ -127,6 +218,7 @@ export class Showroom {
   }
 
   dispose() {
+    this.restoreEnvironment();
     if (this.model) this.model.root.removeFromParent();
     this.model = null;
     disposeObjectTree(this.scene);

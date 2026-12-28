@@ -130,7 +130,7 @@ export function roadSegmentTex(asphalt: HTMLImageElement) {
   rect(0.45, 45.3, 6.3, 0.42, white);
   rect(7.25, 4.28, 6.3, 0.42, white);
   const r = rng(7);
-  speckle(ctx, W, H, 5000, r, ["rgba(45,46,52,0.28)", "rgba(20,20,24,0.25)"], 2);
+  speckle(ctx, W, H, 1800, r, ["rgba(45,46,52,0.16)", "rgba(20,20,24,0.14)"], 2);
   // Small repairs, drains and worn paint keep the grid from looking newly printed.
   ctx.fillStyle = "rgba(20,22,25,0.20)";
   ctx.fillRect(0.4 * ppm, 31.2 * ppm, 5.8 * ppm, 0.7 * ppm);
@@ -180,7 +180,7 @@ export function laneTex(asphalt: HTMLImageElement) {
   }
   // Rumble strips and a few worn patches make the bridge/highway cross-section legible.
   for (const x of [0.72, 13.02]) for (let y = 0; y < 16; y += 0.42) rect(x, y, 0.22, 0.20, "rgba(35,37,40,0.24)");
-  speckle(ctx, W, H, 5200, rng(73), ["rgba(10,12,14,0.16)", "rgba(220,220,210,0.10)"], 2);
+  speckle(ctx, W, H, 1600, rng(73), ["rgba(10,12,14,0.10)", "rgba(220,220,210,0.06)"], 2);
   rect(4.8, 10.8, 1.3, 0.18, "rgba(20,22,24,0.22)");
   rect(8.4, 5.1, 1.8, 0.15, "rgba(20,22,24,0.18)");
   return canvasTex(c);

@@ -150,6 +150,8 @@ export class Game {
   private hit: Hit = { nx: 0, nz: 0, pen: 0 };
   private dmgFlash = 0;
   private threats: Threat[] = [];
+  private threatPool: Threat[] = [];
+  private worldFocus = new THREE.Vector3();
   private combo = 0;
   private comboT = 0;
   private crew: Net | null = null;
@@ -635,6 +637,9 @@ export class Game {
 
   private pushSky(probe: boolean) {
     this.atmos.set(this.sky.phase, this.sky.rain, this.sky.mist, probe);
+    // WebGLRenderer detects a changed scene environment and refreshes the
+    // affected programs itself. Marking every standard material here would
+    // invalidate the whole scene without changing the reflection result.
     this.sky.probed = probe ? this.sky.phase : this.sky.probed;
     this.city.setNight(this.atmos.night);
     this.city.setWet(this.atmos.wet);
@@ -745,7 +750,7 @@ export class Game {
   }
   horn() {
     this.audio.horn(0.12);
-    this.threats.push({ x: this.player.x, z: this.player.z, vx: Math.sin(this.player.yaw) * 12, vz: Math.cos(this.player.yaw) * 12 });
+    this.addThreat(this.player.x, this.player.z, Math.sin(this.player.yaw) * 12, Math.cos(this.player.yaw) * 12);
     this.noteActivity(2);
   }
   resetCar() {
@@ -2091,11 +2096,18 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ world
+  private addThreat(x: number, z: number, vx: number, vz: number) {
+    const i = this.threats.length;
+    const t = this.threatPool[i] ?? (this.threatPool[i] = { x: 0, z: 0, vx: 0, vz: 0 });
+    t.x = x; t.z = z; t.vx = vx; t.vz = vz;
+    this.threats.push(t);
+  }
+
   private updateWorld(dt: number) {
     const p = this.player;
-    if (p.speed > 0.8) this.threats.push({ x: p.x, z: p.z, vx: p.vx, vz: p.vz });
-    for (const c of this.police.cops) if (c.active && Math.hypot(c.vx, c.vz) > 1.5) this.threats.push({ x: c.x, z: c.z, vx: c.vx, vz: c.vz });
-    for (const c of this.traffic.cars) if (c.active && c.state === "knocked" && Math.hypot(c.vx, c.vz) > 1.5) this.threats.push({ x: c.x, z: c.z, vx: c.vx, vz: c.vz });
+    if (p.speed > 0.8) this.addThreat(p.x, p.z, p.vx, p.vz);
+    for (const c of this.police.cops) if (c.active && Math.hypot(c.vx, c.vz) > 1.5) this.addThreat(c.x, c.z, c.vx, c.vz);
+    for (const c of this.traffic.cars) if (c.active && c.state === "knocked" && Math.hypot(c.vx, c.vz) > 1.5) this.addThreat(c.x, c.z, c.vx, c.vz);
 
     const siren = this.police.stars > 0 ? this.police.nearest(p.x, p.z) : null;
     this.worldActivity = Math.max(0, this.worldActivity - dt * 2);
@@ -2105,7 +2117,7 @@ export class Game {
     this.traffic.setAmbience(this.atmos.night, activity, ambience);
     this.people.setAmbience(this.atmos.night, activity, ambience);
     this.traffic.update(dt, { x: p.x, z: p.z, speed: p.speed, yaw: p.yaw }, siren, this.camera, 0, ambience ? this.people.pedestrians() : []);
-    const focus = new THREE.Vector3(p.x, p.y, p.z);
+    const focus = this.worldFocus.set(p.x, p.y, p.z);
     this.people.update(dt, this.camera, focus, this.threats, this.city);
     this.wildlife.update(dt, this.threats, focus);
     this.threats.length = 0;

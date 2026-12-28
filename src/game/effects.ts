@@ -49,6 +49,8 @@ class Cloud {
   private kind: (Kind | null)[];
   private next = 0;
   private n: number;
+  private active = 0;
+  private tintDirty = false;
   private color = new THREE.Color();
   material: THREE.ShaderMaterial;
 
@@ -83,9 +85,12 @@ class Cloud {
   emit(k: Kind, x: number, y: number, z: number, vx: number, vy: number, vz: number, scale: number, light: number) {
     const i = this.next;
     this.next = (this.next + 1) % this.n;
+    if (!this.kind[i]) this.active++;
     this.kind[i] = k;
-    this.pos.set([x, y, z], i * 3);
-    this.vel.set([vx, vy, vz], i * 3);
+    const j = i * 3;
+    this.pos[j] = x; this.pos[j + 1] = y; this.pos[j + 2] = z;
+    this.vel[j] = vx; this.vel[j + 1] = vy; this.vel[j + 2] = vz;
+    this.tintDirty = true;
     this.life[i] = this.max[i] = k.life * (0.75 + Math.random() * 0.5);
     this.size[i] = k.size * scale * (0.75 + Math.random() * 0.5);
     this.rotation[i] = Math.random() * Math.PI * 2;
@@ -99,12 +104,15 @@ class Cloud {
   }
 
   update(dt: number) {
+    // Idle clouds must not re-upload their entire buffers every frame.
+    if (this.active === 0 && !this.tintDirty) return;
     for (let i = 0; i < this.n; i++) {
       const k = this.kind[i];
       if (!k) continue;
       this.life[i] -= dt;
       if (this.life[i] <= 0) {
         this.kind[i] = null;
+        this.active--;
         this.alpha[i] = 0;
         this.size[i] = 0;
         continue;
@@ -129,7 +137,11 @@ class Cloud {
       this.alpha[i] = k.alpha * fadeIn * fadeOut;
     }
     const a = this.points.geometry.attributes;
-    a.position.needsUpdate = a.tint.needsUpdate = a.size.needsUpdate = a.alpha.needsUpdate = a.rotation.needsUpdate = true;
+    a.position.needsUpdate = a.size.needsUpdate = a.alpha.needsUpdate = a.rotation.needsUpdate = true;
+    if (this.tintDirty) {
+      a.tint.needsUpdate = true;
+      this.tintDirty = false;
+    }
   }
 }
 
@@ -170,13 +182,17 @@ export class SkidMarks {
   private pos = new Float32Array(1400 * 18);
   private colors = new Float32Array(1400 * 18);
   private geo = new THREE.BufferGeometry();
+  private positionAttribute: THREE.BufferAttribute;
+  private colorAttribute: THREE.BufferAttribute;
   private i = 0;
   private last: ({ x: number; y: number; z: number } | null)[] = [null, null];
   private color = new THREE.Color();
 
   constructor(parent: THREE.Object3D) {
-    this.geo.setAttribute("position", new THREE.BufferAttribute(this.pos, 3));
-    this.geo.setAttribute("color", new THREE.BufferAttribute(this.colors, 3));
+    this.positionAttribute = new THREE.BufferAttribute(this.pos, 3);
+    this.colorAttribute = new THREE.BufferAttribute(this.colors, 3);
+    this.geo.setAttribute("position", this.positionAttribute);
+    this.geo.setAttribute("color", this.colorAttribute);
     const mesh = new THREE.Mesh(this.geo, new THREE.MeshBasicMaterial({
       color: 0xffffff, vertexColors: true, transparent: true, opacity: 0.56, depthWrite: false, side: THREE.DoubleSide,
       polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
@@ -193,25 +209,44 @@ export class SkidMarks {
       if (d < 0.35) return;
       if (d < 4) {
         const nx = (-dz / d) * 0.14, nz = (dx / d) * 0.14;
-        this.pos.set([
-          p.x + nx, p.y, p.z + nz, p.x - nx, p.y, p.z - nz, x - nx, y, z - nz,
-          p.x + nx, p.y, p.z + nz, x - nx, y, z - nz, x + nx, y, z + nz,
-        ], this.i * 18);
+        const o = this.i * 18;
+        // Write the six vertices directly; allocating a temporary array for
+        // every mark creates avoidable GC pressure during a drift.
+        this.pos[o] = p.x + nx; this.pos[o + 1] = p.y; this.pos[o + 2] = p.z + nz;
+        this.pos[o + 3] = p.x - nx; this.pos[o + 4] = p.y; this.pos[o + 5] = p.z - nz;
+        this.pos[o + 6] = x - nx; this.pos[o + 7] = y; this.pos[o + 8] = z - nz;
+        this.pos[o + 9] = p.x + nx; this.pos[o + 10] = p.y; this.pos[o + 11] = p.z + nz;
+        this.pos[o + 12] = x - nx; this.pos[o + 13] = y; this.pos[o + 14] = z - nz;
+        this.pos[o + 15] = x + nx; this.pos[o + 16] = y; this.pos[o + 17] = z + nz;
         this.color.set(0x111114).multiplyScalar(0.72 + Math.random() * 0.35);
-        for (let v = 0; v < 6; v++) this.color.toArray(this.colors, this.i * 18 + v * 3);
+        const r = this.color.r, g = this.color.g, b = this.color.b;
+        for (let v = 0; v < 6; v++) {
+          const c = o + v * 3;
+          this.colors[c] = r; this.colors[c + 1] = g; this.colors[c + 2] = b;
+        }
         this.i = (this.i + 1) % this.n;
-        this.geo.attributes.position.needsUpdate = true;
-        this.geo.attributes.color.needsUpdate = true;
+        // Upload only the modified vertices instead of the whole 1400-mark
+        // buffer. Three.js merges adjacent ranges before the GPU upload.
+        this.positionAttribute.addUpdateRange(o, 18);
+        this.colorAttribute.addUpdateRange(o, 18);
+        this.positionAttribute.needsUpdate = true;
+        this.colorAttribute.needsUpdate = true;
       }
+      p.x = x; p.y = y; p.z = z;
+    } else {
+      this.last[wheel] = { x, y, z };
     }
-    this.last[wheel] = { x, y, z };
   }
   lift() {
-    this.last = [null, null];
+    this.last[0] = this.last[1] = null;
   }
   clear() {
     this.pos.fill(0);
-    this.geo.attributes.position.needsUpdate = true;
+    // A clear must upload the whole position buffer, including any pending
+    // ranges. Colors are unchanged, but discard their stale partial ranges too.
+    this.positionAttribute.clearUpdateRanges();
+    this.colorAttribute.clearUpdateRanges();
+    this.positionAttribute.needsUpdate = true;
     this.lift();
   }
 }
