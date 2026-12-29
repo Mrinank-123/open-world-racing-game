@@ -371,17 +371,32 @@ export class CarModel {
   rear = -2.3;
   wheelRadius = 0.36;
   private owned: { dispose(): void }[] = [];
+  private night = 0;
+  private braking = false;
+  private onDispose: ((model: CarModel) => void) | null;
 
-  constructor() {
+  constructor(onDispose?: (model: CarModel) => void) {
     this.root.add(this.chassis);
+    this.onDispose = onDispose ?? null;
   }
   own<T extends { dispose(): void }>(x: T) {
     this.owned.push(x);
     return x;
   }
   setBrake(on: boolean) {
-    this.tailMat.emissiveIntensity = on ? 1.1 : 0.32;
-    this.brakeMat.emissiveIntensity = on ? 4.2 : 0.08;
+    if (this.braking === on) return;
+    this.braking = on;
+    this.updateLamps();
+  }
+  setNight(night: number) {
+    this.night = THREE.MathUtils.clamp(night, 0, 1);
+    this.updateLamps();
+  }
+  private updateLamps() {
+    if (!this.tailMat || !this.brakeMat) return;
+    const tail = 0.32 + this.night * 0.75;
+    this.tailMat.emissiveIntensity = this.braking ? tail + 0.9 : tail;
+    this.brakeMat.emissiveIntensity = this.braking ? 4.2 + this.night * 1.1 : 0.08 + this.night * 0.12;
   }
   spin(dist: number, steer: number) {
     for (const s of this.spinners) s.rotation.x += dist / this.wheelRadius;
@@ -400,6 +415,8 @@ export class CarModel {
     glowB.visible = b;
   }
   dispose() {
+    this.onDispose?.(this);
+    this.onDispose = null;
     this.root.removeFromParent();
     this.owned.forEach((o) => o.dispose());
   }
@@ -433,6 +450,9 @@ export class CarFactory {
   private shadowGeo = new THREE.PlaneGeometry(2.9, 5.7).rotateX(-Math.PI / 2);
   private beamGeo = new THREE.PlaneGeometry(8, 13).rotateX(-Math.PI / 2);
   private batchMaterials: THREE.Material[] = [];
+  private batchTail: THREE.MeshStandardMaterial | null = null;
+  private models = new Set<CarModel>();
+  private night = 0;
   private modGeometries = new Map<string, THREE.BufferGeometry>();
   private decalGeometry = new THREE.PlaneGeometry(1, 1);
   private decalMaterials = new Map<DecalId, THREE.MeshStandardMaterial>();
@@ -508,15 +528,20 @@ export class CarFactory {
   }
 
   setNight(n: number) {
-    this.head.emissiveIntensity = 0.12 + n * n * 3.4;
-    this.beamMat.opacity = n * 0.24;
-    this.beamMat.visible = n > 0.05;
+    this.night = THREE.MathUtils.clamp(n, 0, 1);
+    this.head.emissiveIntensity = 0.12 + this.night * this.night * 3.4;
+    this.beamMat.opacity = this.night * 0.24;
+    this.beamMat.visible = this.night > 0.05;
+    if (this.batchTail) this.batchTail.emissiveIntensity = 0.32 + this.night * 0.75;
+    // Keep every pooled, remote and player model on the same environment clock.
+    // CarModel unregisters itself when disposed so car changes do not retain it.
+    for (const model of this.models) model.setNight(this.night);
   }
 
   build(style: BodyStyle, color: THREE.ColorRepresentation, opts: { police?: boolean; beam?: boolean; plate?: string; lod?: boolean; rimStyle?: number; rimColor?: string; appearance?: CarAppearance } = {}) {
     const lo = !!opts.lod;
     const g = this.style(style, lo);
-    const m = new CarModel();
+    const m = new CarModel((model) => this.models.delete(model));
     m.front = g.front;
     m.rear = g.rear;
     m.wheelRadius = g.prof.rad;
@@ -644,6 +669,8 @@ export class CarFactory {
       pool.position.set(0, 0.07, g.front + 7);
       m.root.add(pool);
     }
+    this.models.add(m);
+    m.setNight(this.night);
     return m;
   }
 
@@ -660,9 +687,11 @@ export class CarFactory {
     define("car-chrome", this.chrome, false);
     define("car-rim", this.rim, false);
     define("car-head", this.head, false);
-    define("car-tail", new THREE.MeshStandardMaterial({
+    const tail = new THREE.MeshStandardMaterial({
       color: 0x650b0b, emissive: 0xff160e, emissiveIntensity: 0.32, roughness: 0.18, metalness: 0.12, envMapIntensity: 1.1,
-    }), false);
+    });
+    this.batchTail = tail;
+    define("car-tail", tail, false);
     define("car-decal", this.decal, false);
   }
 
@@ -728,5 +757,7 @@ export class CarFactory {
     this.modGeometries.clear();
     this.decalMaterials.clear();
     this.batchMaterials = [];
+    this.batchTail = null;
+    this.models.clear();
   }
 }

@@ -97,7 +97,10 @@ void main(){
   // and a sharp sun reflection read as a reflective sea rather than gray fog.
   vec3 col = mix(uDeep, sky, fres * 0.46);
   col = mix(col, uDeep * 1.35, 0.18);
-  col += uSunColor * pow(max(dot(R, uSunDir), 0.0), 180.0) * 0.01;
+  float sunAlignment = max(dot(R, uSunDir), 0.0);
+  // A tight glint plus a very broad, low-energy lobe keeps the coast coherent
+  // at sunset and gives the moon a restrained night reflection.
+  col += uSunColor * (pow(sunAlignment, 180.0) * 0.08 + pow(sunAlignment, 24.0) * 0.018);
   float edge = vW.x - uShore - sin(vW.z * 0.11 + uTime * 0.9) * 2.2 - sin(vW.z * 0.37 - uTime) * 0.8;
   // Foam is a narrow band around the shoreline, not a white fill inland.
   float foam = (1.0 - smoothstep(0.0, 1.5, abs(edge))) * (0.55 + 0.45 * sin(vW.z * 1.9 + uTime * 2.0 + edge * 2.0));
@@ -145,6 +148,7 @@ export class City {
   private lastPhase = -1;
   mapRects: { x: number; z: number; w: number; d: number; c: string }[] = [];
   private t = 0;
+  private flagT = 0;
   readonly net: RoadNet = buildRoadNet();
   readonly chimneys: THREE.Vector3[] = [];
   /** lay-low spots: stop here to shake a pursuit much faster */
@@ -1305,14 +1309,20 @@ export class City {
     (u.uFog.value as THREE.Color).copy(fog.color);
     u.uFogNear.value = fog.near;
     u.uFogFar.value = fog.far * 1.3;
-    for (const f of this.flags) {
-      const p = f.geometry.attributes.position;
-      for (let i = 0; i < p.count; i++) {
-        const x = p.getX(i);
-        p.setZ(i, Math.sin(x * 2.4 - this.t * 7) * 0.16 * x * 0.5);
+    // Flag deformation is visual only. Rebuilding normals at 20 Hz preserves
+    // the motion while avoiding a full normal pass on every rendered frame.
+    this.flagT -= dt;
+    if (this.flags.length && this.flagT <= 1e-6) {
+      this.flagT = 1 / 20;
+      for (const f of this.flags) {
+        const p = f.geometry.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          const x = p.getX(i);
+          p.setZ(i, Math.sin(x * 2.4 - this.t * 7) * 0.16 * x * 0.5);
+        }
+        p.needsUpdate = true;
+        f.geometry.computeVertexNormals();
       }
-      p.needsUpdate = true;
-      f.geometry.computeVertexNormals();
     }
     this.boats.forEach((b, i) => {
       b.position.y = 0.25 + Math.sin(this.t * 1.1 + i) * 0.14;

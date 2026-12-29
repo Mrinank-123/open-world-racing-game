@@ -2228,7 +2228,7 @@ export class Game {
 
   private updateLights(dt: number) {
     const p = this.player, night = this.atmos.night;
-    p.lights(night);
+    p.lights(night, this.settings.quality);
     this.lightT -= dt;
     if (this.lightT <= 0) {
       this.lightT = 0.15;
@@ -2415,7 +2415,10 @@ export class Game {
     }
     const playing = this.phase === "playing" && !this.photo;
     const u = this.post.grade.uniforms;
-    u.uSpeed.value = playing ? clamp((this.player.speed - 34) / 42, 0, 1) * 0.7 + (this.player.nitroOn ? 0.42 : 0) : 0;
+    // Medium keeps the grade, damage and vignette without the multi-sample
+    // speed blur; High/Ultra retain the full cinematic effect.
+    const speedFx = q === "high" || q === "ultra";
+    u.uSpeed.value = playing && speedFx ? clamp((this.player.speed - 34) / 42, 0, 1) * 0.7 + (this.player.nitroOn ? 0.42 : 0) : 0;
     const low = playing && this.player.health < 28 ? 0.3 + Math.sin(this.time * 6) * 0.12 : 0;
     u.uDamage.value = Math.min(1, this.dmgFlash + low);
     u.uCool.value = this.atmos.night;

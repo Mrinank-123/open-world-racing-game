@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { CarFactory, CarModel } from "./vehicles";
 import type { City, Surface } from "./city";
-import type { CarAppearance, CarSpec, Input, Upgrades } from "./types";
+import type { CarAppearance, CarSpec, Input, Quality, Upgrades } from "./types";
 import { defaultAppearance, normalizeAppearanceForBody, normalizeUpgrades, performanceStats } from "./garage";
 import type { Hit } from "./collision";
 import { radialTex } from "./textures";
@@ -564,12 +564,16 @@ export class Player {
     this.under.rotation.y = this.yaw;
   }
 
-  lights(night: number) {
+  lights(night: number, quality: Quality = "high") {
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    this.model?.setNight(night);
     this.headlight.position.set(this.x + fx * 1.9, this.y + 1.05, this.z + fz * 1.9);
     this.headlight.target.position.set(this.x + fx * 24, this.y - 0.4, this.z + fz * 24);
-    this.headlight.intensity = night * 120;
-    this.underMat.opacity = Math.max(0, night - 0.45) * 1.05;
+    // Low retains emissive lamps and the ground pool but skips the real spotlight.
+    // Medium uses a softer pool; High/Ultra keep the established lighting response.
+    this.headlight.visible = quality !== "low" && night > 0.02;
+    this.headlight.intensity = quality === "low" ? 0 : night * (quality === "ultra" ? 140 : quality === "high" ? 120 : 85);
+    this.underMat.opacity = Math.max(0, night - 0.45) * (quality === "low" ? 0.68 : 1.05);
     this.under.visible = night > 0.45 && !this.airborne;
   }
 }
