@@ -230,7 +230,7 @@ export class Game {
     this.atmos.onThunder = () => this.audio.thunder();
 
     for (let i = 0; i < 4; i++) this.lampLights.push(new THREE.PointLight(0xffb05a, 0, 32, 1.35));
-    this.sirenLights.push(new THREE.PointLight(0xff1830, 0, 42, 1.3), new THREE.PointLight(0x2256ff, 0, 42, 1.3));
+    this.sirenLights.push(new THREE.PointLight(0xff1830, 0, 30, 1.7), new THREE.PointLight(0x2256ff, 0, 30, 1.7));
     this.buildProps();
 
     this.applySettings(settings, true);
@@ -2236,28 +2236,66 @@ export class Game {
       this.lampLights.forEach((l, i) => {
         const n = near[i];
         if (n) {
-          l.position.set(n.x, 5.8, n.z);
-          l.intensity = night * 55;
-        } else l.intensity = 0;
+          // Lamp heads sit above the local ground; easing toward a nearby
+          // reassignment (and fading intensity) keeps pools from popping as
+          // the nearest-lamp set changes while driving.
+          const ty = this.city.ground(n.x, n.z).y + 5.8;
+          const dx = l.position.x - n.x, dy = l.position.y - ty, dz = l.position.z - n.z;
+          if (dt <= 0 || dx * dx + dy * dy + dz * dz > 144) l.position.set(n.x, ty, n.z);
+          else l.position.lerp(new THREE.Vector3(n.x, ty, n.z), 0.55);
+          const goal = night * 55;
+          l.intensity = dt <= 0 ? goal : l.intensity + (goal - l.intensity) * (1 - Math.exp(-7 * 0.15));
+        } else {
+          l.intensity = dt <= 0 ? 0 : l.intensity * Math.exp(-7 * 0.15);
+        }
       });
     }
-    let nearest: { x: number; z: number; d: number } | null = null;
-    for (const list of [this.police.cops, this.police.blockers]) {
-      for (const c of list) {
-        if (!c.active || c.down || (!c.chasing && list === this.police.cops && this.phase !== "arrest")) continue;
+    // Emergency pools anchor to the nearest pursuing unit's light bar and
+    // strobe on the same phase as that unit's bar, so the road wash always
+    // matches the visible bar color. Intensity and reach stay at spill-over
+    // levels: the wash should read as light coming from the car, and the
+    // non-dominant side only idles so the road luminance does not strobe.
+    let nearest: (typeof this.police.cops)[number] | null = null;
+    let nearestBlocker = false;
+    let nearestD = 90;
+    for (const c of this.police.cops) {
+      if (!c.active || c.down || (!c.chasing && this.phase !== "arrest")) continue;
+      const d = Math.hypot(c.x - p.x, c.z - p.z);
+      if (d < nearestD) { nearestD = d; nearest = c; nearestBlocker = false; }
+    }
+    if (!nearest) {
+      for (const c of this.police.blockers) {
+        if (!c.active || c.down) continue;
         const d = Math.hypot(c.x - p.x, c.z - p.z);
-        if (d < 90 && (!nearest || d < nearest.d)) nearest = { x: c.x, z: c.z, d };
+        if (d < nearestD) { nearestD = d; nearest = c; nearestBlocker = true; }
       }
     }
-    const phase = Math.floor(this.time * 7) % 4;
+    const sirenActive = !!nearest && (this.police.stars > 0 || this.phase === "arrest" || this.phase === "countdown");
     this.sirenLights.forEach((l, i) => {
-      if (!nearest || (this.police.stars === 0 && this.phase !== "arrest" && this.phase !== "countdown")) {
-        l.intensity = 0;
+      if (!sirenActive || !nearest) {
+        l.intensity = dt <= 0 ? 0 : l.intensity * Math.exp(-10 * dt);
         return;
       }
-      l.position.set(nearest.x + (i ? -1.2 : 1.2), 2.4, nearest.z);
-      const on = i === 0 ? phase < 2 : phase >= 2;
-      l.intensity = on ? 30 + night * 90 : 0;
+      // Match the bar phase source: patrol units offset by id*0.37, blockade
+      // units by id*0.21 while the blockade drives them (0.37 in endings).
+      const offset = nearestBlocker && (this.phase === "playing" || this.phase === "countdown") ? 0.21 : 0.37;
+      const phase = Math.floor((this.time + nearest.id * offset) * 7) % 4;
+      const dominant = i === 0 ? phase < 2 : phase >= 2;
+      // Close up, even a small opposite-color idle at the same pool position
+      // mixes additively into a magenta wash, so fade the idle down as the
+      // anchored unit approaches (dominant intensity/phase unchanged).
+      const idle = 0.03 + 0.12 * clamp((nearestD - 6) / 19, 0, 1);
+      const goal = (14 + night * 46) * (dominant ? 1 : idle);
+      const tx = nearest.x, ty = nearest.y + 1.55, tz = nearest.z;
+      const dx = l.position.x - tx, dy = l.position.y - ty, dz = l.position.z - tz;
+      if (dt <= 0 || l.intensity < 0.05 || dx * dx + dy * dy + dz * dz > 625) {
+        l.position.set(tx, ty, tz);
+        l.intensity = goal;
+      } else {
+        const kp = 1 - Math.exp(-14 * dt), ki = 1 - Math.exp(-20 * dt);
+        l.position.x += dx * -kp; l.position.y += dy * -kp; l.position.z += dz * -kp;
+        l.intensity += (goal - l.intensity) * ki;
+      }
     });
   }
 

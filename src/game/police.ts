@@ -96,7 +96,7 @@ export class Police {
   private rotor = new THREE.Group();
   private tailRotor = new THREE.Group();
   private searchCone: THREE.Mesh;
-  private searchLight = new THREE.SpotLight(0xfff4d0, 0, 110, 0.2, 0.55, 1);
+  private searchLight = new THREE.SpotLight(0xfff4d0, 0, 110, 0.2, 0.8, 1);
   private beacon: THREE.Sprite;
   private spikeMesh = new THREE.Group();
   private glow = glowTex();
@@ -185,9 +185,45 @@ export class Police {
       t.rotation.y = (s * Math.PI) / 2;
       this.heli.add(d, t);
     }
+    // Fresnel-faded cone shell: alpha peaks where the surface faces the
+    // camera and falls to near-zero at the silhouette, so the beam reads as
+    // a soft volume instead of a hard-edged wedge. Fades near the apex and
+    // the ground rim hide the shell ends; the real spotlight does the rest.
+    const coneMat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(0xfff1c0) }, uOpacity: { value: 0.08 } },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vViewDir;
+        varying float vAxial;
+        void main() {
+          vAxial = -position.y;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNormal = normalize(normalMatrix * normal);
+          vViewDir = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec3 vNormal;
+        varying vec3 vViewDir;
+        varying float vAxial;
+        void main() {
+          float ndv = abs(dot(normalize(vNormal), normalize(vViewDir)));
+          float edge = pow(ndv, 1.6);
+          float apexFade = smoothstep(0.0, 0.25, vAxial);
+          float baseFade = 1.0 - 0.65 * smoothstep(0.7, 1.0, vAxial);
+          float a = uOpacity * (0.25 + 0.75 * edge) * (0.25 + 0.75 * apexFade) * baseFade;
+          gl_FragColor = vec4(uColor, a);
+        }`,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
     return new THREE.Mesh(
       new THREE.ConeGeometry(4.6, 1, 28, 1, true).translate(0, -0.5, 0),
-      new THREE.MeshBasicMaterial({ color: 0xfff1c0, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+      coneMat,
     );
   }
 
@@ -1146,7 +1182,7 @@ export class Police {
     this.searchCone.scale.set(1, len, 1);
     this.searchLight.position.copy(from);
     this.searchLight.target.position.copy(aim);
-    this.searchLight.intensity = 190;
+    this.searchLight.intensity = 125;
   }
 
   nearest(x: number, z: number) {

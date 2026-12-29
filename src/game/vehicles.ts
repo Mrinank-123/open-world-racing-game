@@ -629,8 +629,8 @@ export class CarFactory {
         cyl(0.012, 0.012, 0.7, 6, -0.6, g.prof.tailY + 0.55, g.rear + 0.5),
       ])), this.trim);
       const sprite = (col: number, x: number) => {
-        const s = new THREE.Sprite(m.own(new THREE.SpriteMaterial({ map: this.glow, color: col, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.85 })));
-        s.scale.set(3.4, 2.1, 1);
+        const s = new THREE.Sprite(m.own(new THREE.SpriteMaterial({ map: this.glow, color: col, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.8 })));
+        s.scale.set(2.8, 1.75, 1);
         s.position.set(x, y + 0.14, roofZ);
         s.visible = false;
         m.chassis.add(s);
