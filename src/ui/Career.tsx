@@ -16,7 +16,7 @@ type Category = typeof CATEGORIES[number][0];
 const CATEGORY_LABEL: Record<string, string> = { sprint: "Sprint", circuit: "Circuit", pointToPoint: "Point-to-point", timeTrial: "Time trial", speed: "Speed", drift: "Drift", rival: "Rival", delivery: "Delivery", escape: "Escape", pursuit: "Pursuit" };
 const MILESTONE_LABEL: Record<string, string> = {
   "first-event": "First Career Win", "all-disciplines": "Coast-wide Driver", "first-rival": "Rival Down", "rival-ladder": "King of the Coast",
-  "garage-three": "Garage Party", "level-five": "Rising Star", "level-ten": "Coast Legend", "police-ghost": "Ghost Rider", "all-events": "Fugitive Coast Champion",
+  "garage-three": "Garage Party", "level-five": "Rising Star", "level-ten": "Coast Legend", "police-ghost": "Ghost Rider", "all-events": "Fugitive Coast Champion", "grand-tour": "Grand Tour",
 };
 
 function Meter({ value, color = "bg-amber-300" }: { value: number; color?: string }) {

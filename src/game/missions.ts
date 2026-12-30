@@ -1,6 +1,7 @@
 /** Destination missions. Start and finish points are snapped to the road network at run time. */
 import type { District } from "./roads";
 import type { BodyStyle, CarId } from "./types";
+import { BOSS_MISSIONS } from "./bosses";
 
 export type MissionKind = "sprint" | "circuit" | "timetrial" | "delivery" | "escape" | "pursuit" | "rival" | "highspeed" | "drift";
 export type CareerEventCategory = "sprint" | "circuit" | "pointToPoint" | "timeTrial" | "speed" | "drift" | "rival" | "escape" | "pursuit" | "delivery";
@@ -26,6 +27,7 @@ export interface Mission {
   rivals?: Rival[]; time?: number; heat?: number; takedowns?: number; minKmh?: number;
   career?: CareerEventMeta;
 }
+
 
 export const KIND_LABEL: Record<MissionKind, string> = {
   sprint: "Street race", circuit: "Circuit race", timetrial: "Time trial", delivery: "Delivery", escape: "Escape run",
@@ -53,4 +55,7 @@ export const MISSIONS: Mission[] = [
   { id: "harbour-gp", name: "Harbour Grand Prix", kind: "circuit", district: "coast", brief: "Two laps of the Coastal GP. Marlo and Quinn bring their own brand of speed.", start: [320, 192], finish: [320, 192], cash: 3600, level: 2, rivals: [R("Marlo", 0x2ee66b, "sedan", 0.68), R("Quinn", 0xf0a400, "muscle", 0.7)] },
   { id: "midtown-gp", name: "Midtown Masters", kind: "circuit", district: "midtown", brief: "A two-lap downtown circuit against Pico and Dahlia. No police, just racing.", start: [192, 192], finish: [192, 192], cash: 4200, level: 3, rivals: [R("Pico", 0x20a4f3, "hatch", 0.62), R("Dahlia", 0xff4f81, "coupe", 0.66)] },
   { id: "downtown-drift", name: "Union Square Slide", kind: "drift", district: "downtown", brief: "Bank 1,200 drift points inside Union Square before the clock expires.", start: [0, 68], finish: [0, 128], cash: 2800, level: 2, time: 75 },
+  // The 45 generated Underground Ladder boss challenges (bosses.ts). The five
+  // legacy rival missions above keep their original definitions and payouts.
+  ...BOSS_MISSIONS,
 ];

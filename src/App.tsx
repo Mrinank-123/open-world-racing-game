@@ -13,6 +13,7 @@ import { Hud } from "./ui/Hud";
 import { WorldMap } from "./ui/WorldMap";
 import { RaceResults } from "./ui/Race";
 import { Loading, Pause, Results, Splash, Toasts } from "./ui/Screens";
+import { Announcements } from "./ui/Announcements";
 
 const inviteCode = () => /join=([A-Za-z0-9]{5})/.exec(window.location.hash)?.[1]?.toUpperCase() ?? null;
 const driverProfile = (name: string, settings: Settings) => ({
@@ -350,6 +351,7 @@ export default function App() {
         ? <RaceResults net={crew} session={session} stats={stats} onLobby={() => toMenu("race")} />
         : <Results stats={stats} isBest={isBest} net={crew} onAgain={retry} onMenu={leaveResults} onClaimChampionship={claimChampionship} />)}
       {game && <Toasts toasts={toasts} inGame={screen === "game"} />}
+      {game && <Announcements progress={progress} onViewLadder={() => toMenu("ladder")} />}
     </div>
   );
 }

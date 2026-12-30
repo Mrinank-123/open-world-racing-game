@@ -1,6 +1,9 @@
 import { MISSIONS, type CareerEventMeta, type Mission, type Rival } from "./missions";
+import { BOSSES, BOSS_TITLES, bossById, bossByMissionId, bossByNumber, type BossProfile } from "./bosses";
+import { DISTRICT_NAMES } from "./roads";
 import type { Progress } from "./progress";
-import type { BodyStyle, CarId, RivalPersonality } from "./types";
+import type { BodyStyle, CarId, Difficulty, RaceDifficulty, RivalPersonality } from "./types";
+import { raceDifficultyProfile } from "./race-ai";
 import { CARS } from "./vehicles";
 
 export type { RivalPersonality } from "./types";
@@ -24,7 +27,15 @@ export const CAREER_RIVALS: RivalProfile[] = [
 
 export const rivalProfile = (rival: Rival | string): RivalProfile | null => {
   const id = typeof rival === "string" ? rival : rival.id ?? rival.name.toLowerCase();
-  return CAREER_RIVALS.find((r) => r.id === id.toLowerCase() || r.name.toLowerCase() === id.toLowerCase()) ?? null;
+  const legacy = CAREER_RIVALS.find((r) => r.id === id.toLowerCase() || r.name.toLowerCase() === id.toLowerCase());
+  if (legacy) return legacy;
+  const boss = bossById(id) ?? BOSSES.find((b) => b.name.toLowerCase() === id.toLowerCase());
+  if (!boss) return null;
+  return {
+    id: boss.id, name: boss.name, title: boss.title, carId: boss.carId, body: boss.body, color: boss.color,
+    skill: boss.skill, personality: boss.personality, reputation: boss.firstWinReputation - 50,
+    bio: boss.bio, behavior: boss.behavior, unlock: { level: boss.unlockLevel },
+  };
 };
 
 /** Event metadata is shared by the director, dashboard, map and garage unlock checks. */
@@ -57,6 +68,76 @@ export const CAREER_EVENT_REQUIREMENTS: Record<string, { level: number; reputati
   "downtown-drift": { level: 2, reputation: 30 },
 };
 
+// Generated metadata/requirements for the 45 new boss challenges. The five
+// legacy rival missions keep their hand-written entries above untouched.
+const bossDifficultyStars = (boss: BossProfile): CareerEventMeta["difficulty"] =>
+  boss.tier === 4 ? 5 : boss.tier === 3 ? (boss.number >= 37 ? 5 : 4)
+    : boss.tier === 2 ? (boss.number >= 20 ? 4 : 3)
+      : boss.number <= 3 ? 1 : boss.number <= 7 ? 2 : 3;
+for (const boss of BOSSES) {
+  const missionId = boss.challenge.missionId;
+  if (CAREER_EVENT_META[missionId]) continue;
+  const category: CareerEventMeta["category"] = boss.challenge.kind === "drift" ? "drift"
+    : boss.challenge.kind === "timetrial" ? "timeTrial"
+      : boss.challenge.kind === "circuit" || boss.challenge.kind === "championship" ? "circuit" : "sprint";
+  CAREER_EVENT_META[missionId] = {
+    category, location: DISTRICT_NAMES[boss.district], difficulty: bossDifficultyStars(boss),
+    reputation: Math.max(0, boss.firstWinReputation - 50),
+    track: boss.challenge.track, laps: boss.challenge.laps, zone: boss.challenge.zone,
+    target: boss.challenge.target, time: boss.challenge.kind === "timetrial" ? boss.challenge.target as number | undefined : undefined, police: boss.challenge.kind === "heat" ? true : undefined,
+  };
+  const prev = bossByNumber(boss.number - 1);
+  CAREER_EVENT_REQUIREMENTS[missionId] = {
+    level: boss.unlockLevel, reputation: boss.unlockReputation, rivals: prev ? [prev.id] : undefined,
+  };
+}
+
+/** A boss counts as defeated via their rival record or their challenge event record. */
+export function bossDefeated(boss: BossProfile, progress: Progress): boolean {
+  return progress.data.career.rivals[boss.id]?.defeated === true
+    || (progress.data.career.events[boss.challenge.missionId]?.wins ?? 0) > 0;
+}
+
+export const bossDefeatedCount = (progress: Progress): number => BOSSES.filter((b) => bossDefeated(b, progress)).length;
+
+const bossForMission = (mission: Mission): BossProfile | null => bossByMissionId(mission.id);
+
+/**
+ * Ladder availability: already-defeated bosses stay replayable; otherwise the
+ * previous boss must be defeated and the boss's level/reputation gates met.
+ * Migrated saves with non-contiguous victories keep their records and can
+ * advance from any defeated boss (the predecessor rule is per-boss, not global).
+ */
+export function bossUnlocked(boss: BossProfile, progress: Progress): boolean {
+  if (bossDefeated(boss, progress)) return true;
+  if (progress.level < boss.unlockLevel || progress.data.reputation < boss.unlockReputation) return false;
+  const prev = bossByNumber(boss.number - 1);
+  return !prev || bossDefeated(prev, progress);
+}
+
+/** Solene Voss stays sealed until the Last Knight falls. */
+export function kingmakerRevealed(progress: Progress): boolean {
+  const knight = bossById("aurelian-cross");
+  return !!knight && bossDefeated(knight, progress);
+}
+
+/** The player's current objective: lowest-numbered undefeated boss that is available, else the next undefeated boss. */
+export function nextBoss(progress: Progress): BossProfile | null {
+  return BOSSES.find((b) => !bossDefeated(b, progress) && bossUnlocked(b, progress))
+    ?? BOSSES.find((b) => !bossDefeated(b, progress))
+    ?? null;
+}
+
+export function bossRequirementText(boss: BossProfile, progress: Progress): string {
+  if (bossDefeated(boss, progress)) return "Defeated";
+  const missing: string[] = [];
+  const prev = bossByNumber(boss.number - 1);
+  if (prev && !bossDefeated(prev, progress)) missing.push(`Beat ${prev.name}`);
+  if (progress.level < boss.unlockLevel) missing.push(`Level ${boss.unlockLevel}`);
+  if (progress.data.reputation < boss.unlockReputation) missing.push(`${boss.unlockReputation} rep`);
+  return missing[0] ?? "Locked";
+}
+
 export const careerMeta = (mission: Mission): CareerEventMeta => CAREER_EVENT_META[mission.id] ?? {
   category: mission.kind === "highspeed" ? "speed" : mission.kind === "timetrial" ? "timeTrial" : mission.kind === "drift" ? "drift" : mission.kind === "rival" ? "rival" : "sprint",
   location: mission.district, difficulty: 1, reputation: 20,
@@ -71,6 +152,8 @@ export function eventCompleted(mission: Mission, progress: Progress): boolean {
 }
 
 export function eventUnlocked(mission: Mission, progress: Progress): boolean {
+  const boss = bossForMission(mission);
+  if (boss) return bossUnlocked(boss, progress);
   const req = careerRequirement(mission);
   if (progress.level < req.level || progress.data.reputation < (req.reputation ?? 0)) return false;
   if ((req.events ?? []).some((id) => !progress.data.career.events[id]?.wins)) return false;
@@ -82,12 +165,36 @@ export function eventUnlocked(mission: Mission, progress: Progress): boolean {
 }
 
 export function eventRequirementText(mission: Mission, progress: Progress): string {
+  const boss = bossForMission(mission);
+  if (boss) return bossRequirementText(boss, progress);
   const req = careerRequirement(mission), missing: string[] = [];
   if (progress.level < req.level) missing.push(`Level ${req.level}`);
   if (progress.data.reputation < (req.reputation ?? 0)) missing.push(`${req.reputation} rep`);
   for (const id of req.events ?? []) if (!progress.data.career.events[id]?.wins) missing.push(`Win ${id.replace(/-/g, " ")}`);
   for (const id of req.rivals ?? []) if (!progress.data.career.rivals[id]?.defeated) missing.push(`Beat ${id[0].toUpperCase()}${id.slice(1)}`);
   return missing[0] ?? "Locked";
+}
+
+/** The original 15 career events, preserved exactly for the "all-events" milestone. */
+export const LEGACY_EVENT_IDS = [
+  "dash", "parcel", "coast", "climb", "getaway", "blitz", "wreck", "rook", "vega", "juno",
+  "atlas", "sable", "harbour-gp", "midtown-gp", "downtown-drift",
+] as const;
+
+/** Separate achievement for clearing the full expanded 60-event career. */
+export const GRAND_TOUR = { milestoneId: "grand-tour", title: "Grand Tour", cash: 30000, reputation: 1000 } as const;
+
+const DIFFICULTY_ORDER: RaceDifficulty[] = ["easy", "normal", "hard", "expert"];
+
+/**
+ * A boss's audited difficulty floor: career boss races never run below it,
+ * whatever the player selected. Non-boss missions keep the requested setting.
+ */
+export function bossDifficultyFloor(mission: Mission, requested: Difficulty | RaceDifficulty): RaceDifficulty {
+  const boss = bossByMissionId(mission.id);
+  const want = raceDifficultyProfile(requested).id;
+  if (!boss) return want;
+  return DIFFICULTY_ORDER.indexOf(boss.difficulty) > DIFFICULTY_ORDER.indexOf(want) ? boss.difficulty : want;
 }
 
 /** Milestones are derived from saved gameplay, never from opening a menu or pressing a button. */
@@ -100,11 +207,27 @@ export function syncCareerProgress(progress: Progress) {
   const rivals = CAREER_RIVALS.filter((r) => progress.data.career.rivals[r.id]?.defeated).length;
   if (rivals >= 1) progress.milestone("first-rival", "Rival Down");
   if (rivals === CAREER_RIVALS.length) progress.milestone("rival-ladder", "King of the Coast");
+  // Underground Ladder titles: each tier grant fires exactly once, when its
+  // milestone is first recorded (milestone() is idempotent across saves).
+  const bossCount = bossDefeatedCount(progress);
+  for (const tier of BOSS_TITLES) {
+    if (bossCount >= tier.count && progress.milestone(tier.milestoneId, tier.title)) {
+      progress.addCash(tier.cash);
+      progress.addReputation(tier.reputation);
+    }
+  }
   if (progress.data.owned.length >= 3) progress.milestone("garage-three", "Garage Party");
   if (progress.level >= 5) progress.milestone("level-five", "Rising Star");
   if (progress.level >= 10) progress.milestone("level-ten", "Coast Legend");
   if ((progress.data.stats.escapes ?? 0) >= 5) progress.milestone("police-ghost", "Ghost Rider");
-  if (MISSIONS.every((m) => (progress.data.career.events[m.id]?.wins ?? 0) > 0)) progress.milestone("all-events", "Fugitive Coast Champion");
+  // "all-events" keeps its original 15-event requirement for migrated saves;
+  // the expanded 60-event career has its own one-time Grand Tour grant.
+  if (LEGACY_EVENT_IDS.every((id) => (progress.data.career.events[id]?.wins ?? 0) > 0)) progress.milestone("all-events", "Fugitive Coast Champion");
+  if (MISSIONS.every((m) => (progress.data.career.events[m.id]?.wins ?? 0) > 0)
+    && progress.milestone(GRAND_TOUR.milestoneId, GRAND_TOUR.title)) {
+    progress.addCash(GRAND_TOUR.cash);
+    progress.addReputation(GRAND_TOUR.reputation);
+  }
 }
 
 export const rivalCar = (profile: RivalProfile) => CARS.find((c) => c.id === profile.carId) ?? CARS[0];

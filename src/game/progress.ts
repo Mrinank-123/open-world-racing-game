@@ -1,6 +1,7 @@
 import { CARS } from "./vehicles";
 import { MISSIONS } from "./missions";
 import { CAREER_RIVALS } from "./career";
+import { BOSSES } from "./bosses";
 import {
   RIM_COLORS, UPGRADE_COST, UPGRADE_KEYS, UPGRADE_LABEL, appearanceFromSettings, defaultAppearance,
   canonicalUpgradeKey, normalizeAppearanceForBody, normalizeUpgrades, upgradeLevel, withUpgradeLevel, type UpgradeInput, type UpgradeKey,
@@ -74,8 +75,8 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "beacon", name: "Beacon Runner", desc: "Finish a Beacon Run", key: "beacons", target: 1, cash: 1500, xp: 400, icon: "📍" },
   { id: "job1", name: "Open for Business", desc: "Complete your first mission", key: "missions", target: 1, cash: 800, xp: 200, icon: "🗺️" },
   { id: "job10", name: "Professional", desc: "Win ten missions", key: "missions", target: 10, cash: 4000, xp: 900, icon: "💼" },
-  { id: "rival1", name: "Rival Down", desc: "Beat a district rival", key: "rivals", target: 1, cash: 1500, xp: 400, icon: "⚔️" },
-  { id: "rival5", name: "Coast Champion", desc: "Beat all five rivals, Sable included", key: "rivals", target: 5, cash: 10000, xp: 2000, icon: "🏆" },
+  { id: "rival1", name: "Rival Down", desc: "Beat an underground boss", key: "rivals", target: 1, cash: 1500, xp: 400, icon: "⚔️" },
+  { id: "rival5", name: "Coast Champion", desc: "Beat five underground bosses", key: "rivals", target: 5, cash: 10000, xp: 2000, icon: "🏆" },
   { id: "events5", name: "Opportunist", desc: "Win five random street events", key: "events", target: 5, cash: 2500, xp: 600, icon: "🎲" },
   { id: "tourAll", name: "Cartographer", desc: "Discover 14 landmarks", key: "foundCount", target: 14, cash: 5000, xp: 1200, icon: "🌍" },
   { id: "parts30", name: "Scavenger", desc: "Collect 28 car parts", key: "partsCount", target: 28, cash: 6000, xp: 1200, icon: "🔩" },
@@ -520,10 +521,15 @@ export class Progress {
   championshipAvailable(id: string): { def: NonNullable<ReturnType<typeof championshipById>>; unlocked: boolean; reason: string | null } | null {
     const def = championshipById(id);
     if (!def) return null;
-    const unlocked = championshipUnlocked(def, this.level, Object.fromEntries(Object.entries(this.data.championships).map(([key, save]) => [key, save.completed])));
+    const bossDefeated = Object.fromEntries(BOSSES.map((b) => [b.id,
+      this.data.career.rivals[b.id]?.defeated === true || (this.data.career.events[b.challenge.missionId]?.wins ?? 0) > 0]));
+    const unlocked = championshipUnlocked(def, this.level,
+      Object.fromEntries(Object.entries(this.data.championships).map(([key, save]) => [key, save.completed])), bossDefeated);
+    const bossGate = def.requiresBoss && !bossDefeated[def.requiresBoss]
+      ? `Beat ${BOSSES.find((b) => b.id === def.requiresBoss)?.name ?? def.requiresBoss} on the ladder first` : null;
     const prerequisite = def.requiresChampionship && !this.data.championships[def.requiresChampionship]?.completed
       ? `Finish ${championshipById(def.requiresChampionship)?.name ?? def.requiresChampionship}` : null;
-    return { def, unlocked, reason: !unlocked ? prerequisite ?? `Reach career level ${def.level}` : null };
+    return { def, unlocked, reason: !unlocked ? bossGate ?? prerequisite ?? `Reach career level ${def.level}` : null };
   }
 
   /** Start or resume a championship. Completed seasons are immutable and cannot be farmed. */
@@ -532,7 +538,7 @@ export class Progress {
     if (!available?.unlocked) return null;
     const existing = this.data.championships[id];
     if (existing) return existing;
-    const names = Object.fromEntries(CAREER_RIVALS.map((rival) => [rival.id, rival.name]));
+    const names = Object.fromEntries([...CAREER_RIVALS, ...BOSSES].map((rival) => [rival.id, rival.name]));
     const save = createChampionshipSave(available.def, this.data.name, names, now);
     this.data.championships[id] = save;
     this.touch();
@@ -567,6 +573,13 @@ export class Progress {
     if (save.nextRound >= def.rounds.length) {
       save.completed = true;
       save.finalPosition = championshipStandings(save).find((r) => r.id === "player")?.position ?? 99;
+      // Winning a boss-gated title records the boss as defeated (idempotent:
+      // the gate event normally records it first, and replaying pays nothing twice).
+      if (save.finalPosition === 1 && def.requiresBoss) {
+        const rec = this.data.career.rivals[def.requiresBoss];
+        if (rec) rec.defeated = true;
+        else this.data.career.rivals[def.requiresBoss] = { defeated: true, wins: 1, losses: 0, reputation: 0 };
+      }
     }
     this.touch();
     return save;

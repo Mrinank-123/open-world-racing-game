@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { Game } from "../game/engine";
 import type { WorldMapEvent } from "../game/types";
+import { BOSS_TIER_LABEL, bossByMissionId } from "../game/bosses";
 import { money } from "./shared";
+
+const CHALLENGE_LABEL: Record<string, string> = {
+  sprint: "Sprint duel", circuit: "Circuit race", drift: "Drift challenge",
+  timetrial: "Time trial", heat: "Heat sprint", championship: "Championship",
+};
 
 /** Full-map view for local free-roam opportunities. Circuit races use their own HUD. */
 export function WorldMap({ game, onClose }: { game: Game; onClose: () => void }) {
@@ -19,7 +25,10 @@ export function WorldMap({ game, onClose }: { game: Game; onClose: () => void })
         event.id === next[i].id && event.active === next[i].active && event.expires === next[i].expires && event.reward === next[i].reward &&
         event.reputation === next[i].reputation && event.difficulty === next[i].difficulty && event.rewardFactor === next[i].rewardFactor && Math.round(event.distance) === Math.round(next[i].distance),
       ) ? old : next);
-      setSelected((old) => old && next.some((e) => e.id === old) ? old : next[0]?.id ?? null);
+      setSelected((old) => {
+        if (old?.startsWith("boss:")) return game.bossMapMarkers().some((b) => b.id === old) ? old : next[0]?.id ?? null;
+        return old && next.some((e) => e.id === old) ? old : next[0]?.id ?? null;
+      });
       game.drawWorldMap(canvas);
     };
     draw();
@@ -28,6 +37,9 @@ export function WorldMap({ game, onClose }: { game: Game; onClose: () => void })
   }, [game]);
 
   const selectedEvent = events.find((e) => e.id === selected) ?? null;
+  const selectedBoss = selected?.startsWith("boss:") ? bossByMissionId(selected.slice(5)) : null;
+  const bossMarker = selectedBoss ? game.bossMapMarkers().find((b) => b.bossId === selectedBoss.id) : undefined;
+  const bossDefeatedNow = bossMarker?.defeated ?? false;
   const payout = (event: WorldMapEvent) => Math.round(event.reward * event.rewardFactor);
   const replayText = (factor: number) => factor === 0 ? "Practice replay" : `${Math.round(factor * 100)}% replay reward`;
   const choose = (event: WorldMapEvent) => {
@@ -78,7 +90,7 @@ export function WorldMap({ game, onClose }: { game: Game; onClose: () => void })
                 }
               }}
             />
-            <p className="mt-2 text-center text-[11px] font-semibold tracking-wide text-white/50">Click a marker or opportunity • GPS and start controls are on the right</p>
+            <p className="mt-2 text-center text-[11px] font-semibold tracking-wide text-white/50">Click a marker or opportunity • Tier-coloured rings are Boss Ladder challenges • GPS and start controls are on the right</p>
           </div>
 
           <aside className="flex min-h-0 flex-col gap-3">
@@ -105,6 +117,27 @@ export function WorldMap({ game, onClose }: { game: Game; onClose: () => void })
                 ))}
               </div>
             </div>
+
+            {selectedBoss && (
+              <div className="rounded-2xl border border-amber-300/30 bg-black/25 p-3" data-boss-map-card>
+                <p className="text-[10px] font-bold tracking-[0.25em] text-amber-200">
+                  BOSS #{selectedBoss.number} • {BOSS_TIER_LABEL[selectedBoss.tier].toUpperCase()} • {bossDefeatedNow ? "DEFEATED — REPLAY OPEN" : "CHALLENGE OPEN"}
+                </p>
+                <h3 className="mt-1 font-display text-lg font-bold italic leading-tight">{selectedBoss.name} <span className="text-sm not-italic text-white/50">“{selectedBoss.title}”</span></h3>
+                <p className="mt-1 text-xs leading-relaxed text-white/65">{selectedBoss.behavior}</p>
+                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-semibold text-white/75">
+                  <span>{CHALLENGE_LABEL[selectedBoss.challenge.kind]}</span>
+                  <span className="text-amber-300">{money(bossDefeatedNow ? Math.round(selectedBoss.firstWinCash * 0.3) : selectedBoss.firstWinCash)}</span>
+                  {!bossDefeatedNow && <span>+{selectedBoss.firstWinReputation} rep</span>}
+                  {bossDefeatedNow && <span className="text-white/50">replay pays 30%, no rep</span>}
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => { game.navigateBossMission(selectedBoss.challenge.missionId); setMessage(`GPS set to ${selectedBoss.name}'s start marker`); }} className="rounded-xl border border-cyan-300/50 px-3 py-2 font-display text-xs font-bold text-cyan-200 hover:bg-cyan-300/10">GPS</button>
+                  <button type="button" onClick={() => { game.startRun({ mission: selectedBoss.challenge.missionId }); onClose(); }} className="rounded-xl bg-rose-500 px-3 py-2 font-display text-xs font-bold text-white hover:bg-rose-400">{bossDefeatedNow ? "REPLAY" : "CHALLENGE"}</button>
+                </div>
+                {message && <p className="mt-2 text-[11px] leading-relaxed text-amber-200">{message}</p>}
+              </div>
+            )}
 
             {selectedEvent && (
               <div className="rounded-2xl border border-white/10 bg-black/25 p-3">

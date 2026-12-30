@@ -23,6 +23,8 @@ export interface ChampionshipDef {
   roster: string[];
   rounds: ChampionshipRound[];
   requiresChampionship?: string;
+  /** Underground Ladder gate: this boss must be defeated before the title opens. */
+  requiresBoss?: string;
 }
 
 export const CHAMPIONSHIPS: ChampionshipDef[] = [
@@ -42,6 +44,54 @@ export const CHAMPIONSHIPS: ChampionshipDef[] = [
       { missionId: "midtown-gp", track: "downtown", laps: 2, name: "Invitation Sprint", brief: "An invitational grid of technical and aggressive drivers." },
       { missionId: "harbour-gp", track: "coastal", laps: 3, name: "Rival Grand Prix", brief: "The named rivals race for the invitational trophy." },
       { missionId: "midtown-gp", track: "neon", laps: 2, name: "Neon Final", brief: "A floodlit downtown finale under Race World rules." },
+    ],
+  },
+  // ---------------------------------------------------------- Underground Ladder boss titles.
+  // Each title opens only after its boss falls on the ladder; winning the title
+  // overall records the boss again (idempotent) and pays through the normal claim path.
+  {
+    id: "tollkeeper-title", name: "Tollkeeper's Trial", subtitle: "Vera Kaine collects. Two rounds decide who passes free.", level: 4,
+    reward: 6000, reputation: 300, roster: ["vera-kaine", "dahlia", "remy-castellan"], requiresBoss: "vera-kaine",
+    rounds: [
+      { missionId: "vera-kaine", track: "neon", laps: 2, name: "Toll Plaza Sprint", brief: "Vera's home grid under the neon. No one passes free." },
+      { missionId: "vera-kaine", track: "downtown", laps: 2, name: "Downtown Toll", brief: "Two laps through downtown to settle the toll — for good." },
+    ],
+  },
+  {
+    id: "saint-title", name: "The Saint's Straight", subtitle: "Two circuits stand between you and Selene Ward's blessing.", level: 6,
+    reward: 9000, reputation: 400, roster: ["selene-ward", "yuki-amamiya", "viktor-saric"], requiresBoss: "selene-ward",
+    rounds: [
+      { missionId: "selene-ward", track: "coastal", laps: 2, name: "Saint's Straight", brief: "Blistering top speed where the saint is strongest." },
+      { missionId: "selene-ward", track: "neon", laps: 2, name: "Night Litany", brief: "A floodlit second circuit. Pray for pace." },
+    ],
+  },
+  {
+    id: "deacon-title", name: "The Deacon's Blessing", subtitle: "Three rounds of scripture and slipstream from Bishop Cole.", level: 9,
+    reward: 12000, reputation: 450, roster: ["bishop-cole", "corvina-ash", "idris-kane"], requiresBoss: "bishop-cole",
+    rounds: [
+      { missionId: "bishop-cole", track: "downtown", laps: 2, name: "First Scripture", brief: "Bishop Cole defends downtown like doctrine." },
+      { missionId: "bishop-cole", track: "mountain", laps: 2, name: "Summit Sermon", brief: "The mountain pass, preached at full throttle." },
+      { missionId: "bishop-cole", track: "coastal", laps: 2, name: "Final Blessing", brief: "Three rounds to his blessing. Earn it on the coast." },
+    ],
+  },
+  {
+    id: "last-knight-title", name: "The Last Knight", subtitle: "Aurelian Cross guards the antechamber of the throne.", level: 10,
+    reward: 15000, reputation: 500, roster: ["aurelian-cross", "orlando-reyes", "saskia-vandermeer"], requiresBoss: "aurelian-cross",
+    rounds: [
+      { missionId: "aurelian-cross", track: "neon", laps: 2, name: "The Vigil", brief: "The Last Knight has waited a decade. One vigil, two laps." },
+      { missionId: "aurelian-cross", track: "downtown", laps: 2, name: "The Oath", brief: "He kneels to no one. Prove the throne is worth guarding." },
+      { missionId: "aurelian-cross", track: "coastal", laps: 3, name: "The Farewell", brief: "Three coastal laps decide who passes the antechamber." },
+    ],
+  },
+  {
+    id: "coronation", name: "The Coronation", subtitle: "Four rounds. One crown. Solene Voss decides who wears it.", level: 10,
+    reward: 25000, reputation: 1000, roster: ["kingmaker", "aurelian-cross", "sable", "orlando-reyes"],
+    requiresBoss: "kingmaker", requiresChampionship: "last-knight-title",
+    rounds: [
+      { missionId: "kingmaker", track: "neon", laps: 2, name: "Round I — Neon", brief: "Solene is unpredictable under the neon. Survive the opener." },
+      { missionId: "kingmaker", track: "mountain", laps: 2, name: "Round II — Mountain", brief: "Pure speed on the pass. She wrote the record book here." },
+      { missionId: "kingmaker", track: "coastal", laps: 2, name: "Round III — Coastal", brief: "The coast circuit, with the crown in sight." },
+      { missionId: "kingmaker", track: "downtown", laps: 3, name: "Round IV — Downtown", brief: "Three laps home. Win overall and take the crown of Fugitive Coast." },
     ],
   },
 ];
@@ -183,13 +233,20 @@ export function championshipStandings(save: Pick<ChampionshipSave, "standings">)
     .map((row, i) => ({ ...row, position: i + 1 }));
 }
 
-export function championshipUnlocked(def: ChampionshipDef, level: number, completed: Record<string, boolean>): boolean {
+export function championshipUnlocked(def: ChampionshipDef, level: number, completed: Record<string, boolean>, bossDefeated: Record<string, boolean> = {}): boolean {
   if (level < def.level) return false;
+  if (def.requiresBoss && bossDefeated[def.requiresBoss] !== true) return false;
   return !def.requiresChampionship || completed[def.requiresChampionship] === true;
 }
 
 /** A rival's personality is data, not a second AI implementation. */
-export const championshipPersonality = (id: string, fallback: RivalPersonality = "balanced"): RivalPersonality => {
+export const championshipPersonality = (id: string, fallback: RivalPersonality = "balanced", round?: number): RivalPersonality => {
   const known: Record<string, RivalPersonality> = { rook: "aggressive", vega: "technical", juno: "opportunistic", atlas: "unpredictable", sable: "defensive" };
+  // The Kingmaker adapts by round: unpredictable at Neon, pure speed on the
+  // Mountain, balanced on the Coastal GP, defensive downtown.
+  if (id === "kingmaker") {
+    const byRound: RivalPersonality[] = ["unpredictable", "speed", "balanced", "defensive"];
+    return byRound[round ?? -1] ?? fallback;
+  }
   return known[id] ?? fallback;
 };

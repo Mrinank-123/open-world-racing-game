@@ -12,11 +12,14 @@ import { KIND_ICON, KIND_LABEL, MISSIONS } from "../game/missions";
 import { isUnlocked } from "../game/director";
 import { DISTRICT_NAMES, type District } from "../game/roads";
 import { CareerPanel } from "./Career";
+import { BossLadderPanel } from "./BossLadder";
+import { bossDefeatedCount } from "../game/career";
+import { titleTierForCount } from "../game/bosses";
 import { eventCompleted, eventRequirementText } from "../game/career";
 import { appearanceFromSettings } from "../game/garage";
 import { GaragePanel } from "./Garage";
 
-export type Page = "home" | "career" | "missions" | "race" | "modes" | "garage" | "challenges" | "achievements" | "crew" | "settings";
+export type Page = "home" | "career" | "ladder" | "missions" | "race" | "modes" | "garage" | "challenges" | "achievements" | "crew" | "settings";
 export interface StartOpts { spawn?: { x: number; z: number; yaw: number }; mode?: Mode; mission?: string; navigate?: string; championship?: { id: string; round?: number } }
 
 const MODES: { id: Mode; name: string; text: string; icon: string }[] = [
@@ -220,11 +223,11 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
       </button>
       <div className="mt-3 grid grid-cols-2 gap-2">
         {([
-          ["career", "🏆", "Career HQ", `${MISSIONS.filter((m) => eventCompleted(m, progress)).length}/${MISSIONS.length} events • ${d.reputation} rep`], ["missions", "🗺️", "Missions", `${MISSIONS.filter((m) => eventCompleted(m, progress)).length}/${MISSIONS.length} complete`], ["race", "🏁", "Track Racing", raceRoom ? `Lobby ${net.code} • ${net.players.length}/${net.room.max} connected` : "2–5 racers • 4 circuits • private lobbies"], ["modes", "🎮", "Game Modes", mode.name], ["garage", "🏎️", "Garage", `${d.owned.length}/${CARS.length} cars`],
+          ["career", "🏆", "Career HQ", `${MISSIONS.filter((m) => eventCompleted(m, progress)).length}/${MISSIONS.length} events • ${d.reputation} rep`], ["ladder", "👑", "Boss Ladder", `${bossDefeatedCount(progress)}/50 bosses • ${titleTierForCount(bossDefeatedCount(progress))?.title ?? "Unranked"}`], ["missions", "🗺️", "Missions", `${MISSIONS.filter((m) => eventCompleted(m, progress)).length}/${MISSIONS.length} complete`], ["race", "🏁", "Track Racing", raceRoom ? `Lobby ${net.code} • ${net.players.length}/${net.room.max} connected` : "2–5 racers • 4 circuits • private lobbies"], ["modes", "🎮", "Game Modes", mode.name], ["garage", "🏎️", "Garage", `${d.owned.length}/${CARS.length} cars`],
           ["challenges", "🏁", "Challenges", `${PART_SPOTS.length - d.parts.length} parts left`], ["achievements", "🏆", "Achievements", `${Object.keys(d.ach).length}/${ACHIEVEMENTS.length}`],
           ["crew", "👥", "Crew", inCrew ? `${net.players.length}/${MAX_CREW} online` : "Play together"], ["settings", "⚙️", "Settings", settings.quality],
         ] as [Page, string, string, string][]).map(([id, icon, name, sub]) => (
-          <button key={id} onClick={() => go(id)} className={`group rounded-2xl border p-3 text-left transition hover:border-amber-300/60 hover:bg-white/10 ${id === "missions" ? "col-span-2 border-violet-400/40 bg-violet-500/10" : id === "career" ? "col-span-2 border-teal-300/40 bg-teal-500/10" : id === "race" ? "col-span-2 border-amber-400/40 bg-amber-500/10" : "border-white/10 bg-white/5"}`}>
+          <button key={id} onClick={() => go(id)} className={`group rounded-2xl border p-3 text-left transition hover:border-amber-300/60 hover:bg-white/10 ${id === "ladder" ? "col-span-2 border-amber-300/50 bg-gradient-to-r from-amber-400/15 to-rose-500/10" : id === "missions" ? "col-span-2 border-violet-400/40 bg-violet-500/10" : id === "career" ? "col-span-2 border-teal-300/40 bg-teal-500/10" : id === "race" ? "col-span-2 border-amber-400/40 bg-amber-500/10" : "border-white/10 bg-white/5"}`}>
             <span className="text-2xl">{icon}</span>
             <span className="mt-1 block font-display text-base font-bold italic">{name}</span>
             <span className="block text-xs text-white/50">{sub}</span>
@@ -412,7 +415,7 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
     </>
   );
 
-  const body = { home, career: <CareerPanel game={game} progress={progress} inCrew={inCrew} onStart={onStart} onGarage={() => go("garage")} onBack={() => go("home")} />, missions, modes, garage, challenges, achievements, crew: <><Head title="Crew" sub="Up to seven drivers, any device" /><CrewPanel net={net} name={d.name} settings={settings} /></>,
+  const body = { home, career: <CareerPanel game={game} progress={progress} inCrew={inCrew} onStart={onStart} onGarage={() => go("garage")} onBack={() => go("home")} />, ladder: <BossLadderPanel game={game} progress={progress} inCrew={inCrew} onStart={onStart} onBack={() => go("home")} />, missions, modes, garage, challenges, achievements, crew: <><Head title="Crew" sub="Up to seven drivers, any device" /><CrewPanel net={net} name={d.name} settings={settings} /></>,
     race: <><Head title="Track Racing" sub="2–5 racers on closed circuits" /><RacePanel net={net} session={session} progress={progress} settings={settings} onChange={onChange} /></>, settings: settingsPage }[page];
 
   return (
@@ -426,7 +429,7 @@ export function Menu({ game, progress, net, session, settings, page, muted, onPa
         <button onClick={onMute} aria-label="Sound" className="chip grid h-9 w-9 place-items-center rounded-full hover:bg-white/20">{muted ? "🔇" : "🔊"}</button>
         <button onClick={fullscreen} aria-label="Fullscreen" className="chip grid h-9 w-9 place-items-center rounded-full hover:bg-white/20">⛶</button>
       </div>
-      <aside className="panel rise relative z-10 flex max-h-[72%] w-full flex-col rounded-t-3xl md:max-h-none md:w-[450px] md:rounded-none md:rounded-r-3xl">
+      <aside className={`panel rise relative z-10 flex max-h-[72%] w-full flex-col rounded-t-3xl md:max-h-none md:rounded-none md:rounded-r-3xl ${page === "ladder" ? "md:w-[640px]" : "md:w-[450px]"}`}>
         <header className="flex items-center gap-3 px-5 pb-3 pt-4 md:pt-6">
           <Logo size={50} />
           <div>

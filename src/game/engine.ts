@@ -443,6 +443,13 @@ export class Game {
   worldMapEvents(): WorldMapEvent[] {
     return this.director.worldMapEvents();
   }
+  /** Underground Ladder boss challenges available for map display/GPS. */
+  bossMapMarkers() {
+    return this.director.bossMapMarkers();
+  }
+  navigateBossMission(missionId: string) {
+    this.director.navigate(missionId);
+  }
   debugOffer(kind: WorldEventKind = "race") {
     return this.director.offerEvent(kind, true)?.id ?? null;
   }
@@ -475,6 +482,19 @@ export class Game {
       }
       dot(e.start.x, e.start.z, 6, color);
     }
+    // Boss Ladder challenges in tier colours; defeated bosses stay mapped (replay) in green.
+    const TIER_COLORS = ["#38bdf8", "#a78bfa", "#fb7185", "#fbbf24"];
+    for (const b of this.director.bossMapMarkers()) {
+      if (b.defeated) {
+        ctx.strokeStyle = "#34d399"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(t.x(b.x), t.z(b.z), 7, 0, Math.PI * 2); ctx.stroke();
+        dot(b.x, b.z, 3, "#34d399");
+      } else {
+        dot(b.x, b.z, 6, TIER_COLORS[b.tier - 1]);
+        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(t.x(b.x), t.z(b.z), 9, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
     for (const r of this.director.rivals) dot(r.x, r.z, 5, "#ff3b6b");
     if (this.director.event?.car && !this.director.rivals.length) dot(this.director.event.car.x, this.director.event.car.z, 5, "#ffb020");
     for (const cop of [...this.police.cops, ...this.police.blockers]) {
@@ -499,6 +519,10 @@ export class Game {
       const ex = t.x(e.active ? e.x : e.start.x), ez = t.z(e.active ? e.z : e.start.z);
       const d = Math.hypot(x - ex, y - ez);
       if (d < 18 && (!best || d < best.d)) best = { id: e.id, d };
+    }
+    for (const b of this.director.bossMapMarkers()) {
+      const d = Math.hypot(x - t.x(b.x), y - t.z(b.z));
+      if (d < 18 && (!best || d < best.d)) best = { id: b.id, d };
     }
     return best?.id ?? null;
   }

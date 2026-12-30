@@ -7,7 +7,7 @@ import { CARS, type CarFactory, type CarModel } from "./vehicles";
 import { performanceStats } from "./garage";
 import type { BodyStyle, CarSpec, Difficulty, Input, RaceDifficulty, RivalPersonality } from "./types";
 import { Tracker, type Track } from "./tracks";
-import { assistedPace, clamp, personalityProfile, raceDifficultyProfile, wrapAngle } from "./race-ai";
+import { assistedPace, clamp, personalityProfile, raceDifficultyProfile, wrapAngle, type PersonalityProfile } from "./race-ai";
 
 const NO_INPUT: Input = { throttle: false, brake: false, left: false, right: false, nitro: false, handbrake: false };
 
@@ -68,11 +68,16 @@ export class RailCar {
   private wrongT = 0;
   private stranded = 0;
   private seed: number;
+  /** Per-boss driving character (bosses.ts). Absent for legacy drivers, whose behaviour is unchanged. */
+  private driveOverride?: Partial<PersonalityProfile>;
 
-  constructor(factory: CarFactory, city: City, parent: THREE.Object3D, name: string, body: BodyStyle, color: number, top: number, lane = 1.75, personality: RivalPersonality = "balanced", difficulty: Difficulty | RaceDifficulty = "normal") {
+  constructor(factory: CarFactory, city: City, parent: THREE.Object3D, name: string, body: BodyStyle, color: number, top: number, lane = 1.75, personality: RivalPersonality = "balanced", difficulty: Difficulty | RaceDifficulty = "normal", routeId?: string, driveOverride?: Partial<PersonalityProfile>) {
+    this.driveOverride = driveOverride;
     this.city = city;
     this.name = name;
-    this.id = name.toLowerCase();
+    // Explicit ladder/roster ids win over the legacy name-derived id so
+    // multi-word boss names still record against their boss profile.
+    this.id = routeId ?? name.toLowerCase();
     this.personality = personality;
     this.difficulty = difficulty;
     this.spec = CARS.find((c) => c.body === body) ?? CARS[0];
@@ -186,11 +191,20 @@ export class RailCar {
     return best;
   }
 
+  /** Shared personality table, with a boss's own character layered on when present. */
+  private driveProfile(): PersonalityProfile {
+    return this.driveOverride
+      ? { ...personalityProfile(this.personality), ...this.driveOverride }
+      : personalityProfile(this.personality);
+  }
+
   private laneTarget(context: RivalUpdateContext, distance: number, corner: number) {
-    const personality = personalityProfile(this.personality);
+    const personality = this.driveProfile();
     const difficulty = raceDifficultyProfile(this.difficulty);
     const variation = Math.sin((distance + this.elapsed * 7) * 0.035 + this.seed) * 0.55 * personality.variation;
     let lane = this.baseLane + variation;
+    // Boss-character lane wander: only bosses with a drive profile weave on their line.
+    if (this.driveOverride) lane += Math.sin(distance * 0.021 + this.seed * 2.3) * personality.lane * 0.7;
     // Technical drivers use a little of the inside of the upcoming corner;
     // other personalities keep their own line instead of copying the pack.
     const before = this.point(distance - 7), after = this.point(distance + 9);
@@ -212,7 +226,11 @@ export class RailCar {
       const ahead = dx * fx + dz * fz;
       const side = dx * -fz + dz * fx; // same sign convention as the lane offset
       if (ahead > 0 && ahead < 15 && Math.abs(side) < 3.4) {
-        const canPass = this.speed > other.speed + 1 && (this.personality === "aggressive" || this.personality === "opportunistic");
+        // Bosses with a drive profile commit to passes from their overtake value;
+        // legacy drivers keep the established personality-type rule.
+        const canPass = this.driveOverride
+          ? this.speed > other.speed + clamp(1.9 - personality.overtake, 0.5, 1.5) && personality.overtake >= 0.95
+          : this.speed > other.speed + 1 && (this.personality === "aggressive" || this.personality === "opportunistic");
         if (canPass) lane = side >= 0 ? 3.1 : -3.1;
         else if (this.personality === "defensive" && ahead < 9) lane = side * 0.45 + (side >= 0 ? 1.1 : -1.1);
         else lane = side >= 0 ? -2.8 : 2.8;
@@ -251,7 +269,7 @@ export class RailCar {
 
   private decide(_dt: number, pace: number, context: RivalUpdateContext): Input {
     const profile = raceDifficultyProfile(this.difficulty);
-    const personality = personalityProfile(this.personality);
+    const personality = this.driveProfile();
     const stats = performanceStats(this.spec, NO_UPGRADES);
     const speed = this.driver.speed;
     // Path points use distance relative to this car's grid slot. The loop

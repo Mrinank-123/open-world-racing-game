@@ -12,10 +12,11 @@ import { RailCar } from "./rivals";
 import { glowTex } from "./textures";
 import type { Traffic } from "./traffic";
 import type { CarFactory } from "./vehicles";
-import type { ChampionshipResultSummary, Difficulty, MissionHud, MissionResult, RaceDifficulty, RaceSummary, Tone, WorldEventKind, WorldMapEvent, WorldOpportunity, WorldPrompt } from "./types";
+import type { ChampionshipResultSummary, Difficulty, MissionHud, MissionResult, RaceDifficulty, RaceSummary, RivalPersonality, Tone, WorldEventKind, WorldMapEvent, WorldOpportunity, WorldPrompt } from "./types";
 import { championshipById, championshipPersonality } from "./championships";
 import { assistedPace } from "./race-ai";
-import { CAREER_RIVALS, careerMeta, eventUnlocked, rivalProfile, syncCareerProgress } from "./career";
+import { CAREER_RIVALS, bossDefeated, bossDifficultyFloor, bossUnlocked, careerMeta, eventUnlocked, rivalProfile, syncCareerProgress } from "./career";
+import { BOSSES, bossById, bossByMissionId, bossDriveProfile, isBossId, type BossTier } from "./bosses";
 import { DRIFT_ZONES, TRAPS } from "./activities";
 import { districtAt, type District } from "./roads";
 import type { Track } from "./tracks";
@@ -141,26 +142,40 @@ export class Director {
   constructor(host: DirectorHost) {
     this.host = host;
     this.planner = new Navigator(host.city.colliders, host.city.net);
-    for (const m of MISSIONS) {
-      const a = this.snap(m.start), b = this.snap(m.finish);
-      this.planner.clear();
-      this.planner.update(1 / 60, a.x, a.z, a.yaw, 0, b, "", null);
-      const next = this.planner.route.length > 1 ? this.planner.pointAt(Math.min(14, this.planner.total)) : null;
-      const yaw = next && Math.cos(Math.atan2(next.x - a.x, next.z - a.z) - a.yaw) < 0 ? a.yaw + Math.PI : a.yaw;
-      this.spots.set(m.id, { start: { x: a.x, z: a.z, yaw }, finish: { x: b.x, z: b.z, name: host.city.junctionName(b.x, b.z) } });
-      const g = new THREE.Group();
-      const color = m.kind === "rival" ? 0xff3b6b : 0xb06bff;
-      const beam = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 26, 20, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-      beam.position.y = 13;
-      const ring = new THREE.Mesh(new THREE.RingGeometry(2.6, 3.4, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }));
-      ring.position.y = 0.12;
-      g.add(beam, ring);
-      const road = host.city.net.under(a.x, a.z, 2);
-      g.position.set(a.x - Math.cos(yaw) * 3.6, road?.y ?? 0, a.z + Math.sin(yaw) * 3.6);
-      g.visible = false;
-      host.scene.add(g);
-      this.markers.set(m.id, g);
-    }
+    // Mission spots (route-planned start/finish) and start markers are built
+    // lazily on first use: with 60 career missions, planning every route at
+    // boot was a measurable main-thread hitch before the first frame.
+  }
+
+  private computeSpot(m: Mission) {
+    const a = this.snap(m.start), b = this.snap(m.finish);
+    this.planner.clear();
+    this.planner.update(1 / 60, a.x, a.z, a.yaw, 0, b, "", null);
+    const next = this.planner.route.length > 1 ? this.planner.pointAt(Math.min(14, this.planner.total)) : null;
+    const yaw = next && Math.cos(Math.atan2(next.x - a.x, next.z - a.z) - a.yaw) < 0 ? a.yaw + Math.PI : a.yaw;
+    const spot = { start: { x: a.x, z: a.z, yaw }, finish: { x: b.x, z: b.z, name: this.host.city.junctionName(b.x, b.z) } };
+    this.spots.set(m.id, spot);
+    return spot;
+  }
+
+  /** Start marker positioned from the cheap road snap only (no route planning). */
+  private markerFor(m: Mission): THREE.Group {
+    const existing = this.markers.get(m.id);
+    if (existing) return existing;
+    const a = this.snap(m.start);
+    const g = new THREE.Group();
+    const color = m.kind === "rival" ? 0xff3b6b : 0xb06bff;
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 26, 20, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    beam.position.y = 13;
+    const ring = new THREE.Mesh(new THREE.RingGeometry(2.6, 3.4, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false }));
+    ring.position.y = 0.12;
+    g.add(beam, ring);
+    const road = this.host.city.net.under(a.x, a.z, 2);
+    g.position.set(a.x - Math.cos(a.yaw) * 3.6, road?.y ?? 0, a.z + Math.sin(a.yaw) * 3.6);
+    g.visible = false;
+    this.host.scene.add(g);
+    this.markers.set(m.id, g);
+    return g;
   }
 
   private snap(p: [number, number]) {
@@ -171,7 +186,10 @@ export class Director {
   }
 
   spot(id: string) {
-    return this.spots.get(id)!;
+    const cached = this.spots.get(id);
+    if (cached) return cached;
+    const mission = MISSIONS.find((m) => m.id === id)!;
+    return this.computeSpot(mission);
   }
   navigate(id: string) {
     const mission = MISSIONS.find((m) => m.id === id);
@@ -182,7 +200,27 @@ export class Director {
   }
   clearNavigation() { this.navigation = this.worldNavigation = null; }
   startMarkers() {
-    return MISSIONS.filter((m) => isUnlocked(m, this.host.progress)).map((m) => ({ ...this.markers.get(m.id)!.position, rival: m.kind === "rival" }));
+    return MISSIONS.filter((m) => isUnlocked(m, this.host.progress)).map((m) => ({ ...this.markerFor(m).position, rival: m.kind === "rival" }));
+  }
+
+  /**
+   * Boss Ladder challenges for the world map: only bosses the player can
+   * currently enter (available or defeated-and-replayable) get a marker, so
+   * locked ladder rungs never clutter the map. Positions come from the cheap
+   * road snap used by the in-world markers (no route planning on map draws).
+   */
+  bossMapMarkers(): { id: string; missionId: string; bossId: string; x: number; z: number; tier: BossTier; defeated: boolean }[] {
+    const out: { id: string; missionId: string; bossId: string; x: number; z: number; tier: BossTier; defeated: boolean }[] = [];
+    for (const boss of BOSSES) {
+      if (!bossUnlocked(boss, this.host.progress)) continue;
+      const mission = MISSIONS.find((m) => m.id === boss.challenge.missionId)!;
+      const pos = this.markerFor(mission).position;
+      out.push({
+        id: `boss:${mission.id}`, missionId: mission.id, bossId: boss.id,
+        x: pos.x, z: pos.z, tier: boss.tier, defeated: bossDefeated(boss, this.host.progress),
+      });
+    }
+    return out;
   }
 
   setRaceSettings(difficulty: Difficulty | RaceDifficulty, assist: boolean) {
@@ -219,8 +257,16 @@ export class Director {
     this.markers.forEach((m) => (m.visible = false));
   }
 
+  /** Boss driving character for a roster id (undefined for the legacy five and generic drivers). */
+  private driveFor(id: string | undefined, personality: RivalPersonality) {
+    const boss = id ? bossById(id) : null;
+    return boss ? bossDriveProfile(boss, personality) : undefined;
+  }
+
   /** Called while the countdown is set up: lines the rivals up beside the player. */
   begin(m: Mission, difficulty: Difficulty | RaceDifficulty = "normal") {
+    // Audited boss floors: a ladder boss never races below their tier's difficulty.
+    difficulty = bossDifficultyFloor(m, difficulty);
     this.difficulty = difficulty;
     this.mission = m;
     this.navigation = null;
@@ -228,13 +274,13 @@ export class Director {
     this.championshipSummary = null;
     this.previousPosition = 1;
     this.overtakes = 0;
-    const { start, finish } = this.spots.get(m.id)!;
+    const { start, finish } = this.spot(m.id);
     this.lastHp = this.host.player.health;
     (m.rivals ?? []).forEach((r, i) => {
       const profile = rivalProfile(r);
       const body = profile?.body ?? r.body, color = profile?.color ?? r.color;
       const rivalSkill = profile?.skill ?? r.skill, personality = profile?.personality ?? "balanced";
-      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, body, color, 47 * rivalSkill, i % 2 ? 1.75 : -1.9, personality, difficulty);
+      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, body, color, 47 * rivalSkill, i % 2 ? 1.75 : -1.9, personality, difficulty, r.id ?? profile?.id, this.driveFor(r.id ?? profile?.id, personality));
       const lead = i === 0 ? 1 : 11;
       car.drive(this.planner, { x: start.x + Math.sin(start.yaw) * lead, z: start.z + Math.cos(start.yaw) * lead, yaw: start.yaw }, finish);
       this.rivals.push(car);
@@ -243,6 +289,7 @@ export class Director {
 
   /** Solo career grid on a validated closed circuit. Multiplayer never calls this path. */
   beginCircuit(m: Mission, track: Track, _grid: { s: number }, laps: number, difficulty: Difficulty | RaceDifficulty = "normal", championship: { id: string; round: number } | null = null) {
+    difficulty = bossDifficultyFloor(m, difficulty);
     this.difficulty = difficulty;
     this.mission = m;
     this.result = null;
@@ -258,14 +305,16 @@ export class Director {
     const specs = def && championship && def.rounds[championship.round]
       ? def.roster.map((id, i) => {
         const profile = rivalProfile(id);
-        return { id, name: profile?.name ?? id, body: profile?.body ?? ("coupe" as const), color: profile?.color ?? [0x20a4f3, 0xff4f81, 0x2ee66b][i % 3], skill: profile?.skill ?? 0.8, personality: championshipPersonality(id, profile?.personality ?? "balanced") };
+        const personality = championshipPersonality(id, profile?.personality ?? "balanced", championship.round);
+        return { id, name: profile?.name ?? id, body: profile?.body ?? ("coupe" as const), color: profile?.color ?? [0x20a4f3, 0xff4f81, 0x2ee66b][i % 3], skill: profile?.skill ?? 0.8, personality, drive: this.driveFor(id, personality) };
       })
       : (m.rivals ?? []).map((r) => {
         const profile = rivalProfile(r);
-        return { id: r.id ?? r.name.toLowerCase(), name: r.name, body: profile?.body ?? r.body, color: profile?.color ?? r.color, skill: profile?.skill ?? r.skill, personality: profile?.personality ?? "balanced" };
+        const personality = profile?.personality ?? "balanced";
+        return { id: r.id ?? r.name.toLowerCase(), name: r.name, body: profile?.body ?? r.body, color: profile?.color ?? r.color, skill: profile?.skill ?? r.skill, personality, drive: this.driveFor(r.id ?? profile?.id, personality) };
       });
     specs.forEach((r, i) => {
-      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, r.body, r.color, 47 * r.skill, i % 2 ? 2.4 : -2.4, r.personality, difficulty);
+      const car = new RailCar(this.host.factory, this.host.city, this.host.scene, r.name, r.body, r.color, 47 * r.skill, i % 2 ? 2.4 : -2.4, r.personality, difficulty, r.id, "drive" in r ? r.drive : undefined);
       // Each AI car gets a real grid slot; sharing the player's transform caused overlaps.
       car.driveLoop(track, track.grid(i + 1), laps);
       this.rivals.push(car);
@@ -335,7 +384,7 @@ export class Director {
         const zone = DRIFT_ZONES.find((z) => z.id === careerMeta(m).zone);
         if (zone) return { x: zone.x, z: zone.z, name: zone.name };
       }
-      return this.spots.get(m.id)!.finish;
+      return this.spot(m.id).finish;
     }
     if (this.event) {
       const e = this.event;
@@ -350,7 +399,7 @@ export class Director {
     if (this.navigation) {
       const mission = MISSIONS.find((m) => m.id === this.navigation);
       if (mission) {
-        const start = this.spots.get(mission.id)!.start;
+        const start = this.spot(mission.id).start;
         return { x: start.x, z: start.z, name: `${mission.name} start` };
       }
     }
@@ -368,13 +417,18 @@ export class Director {
     const defeated = m.kind === "circuit" && race
       ? race.rows.filter((row) => row.id !== "player" && row.position > this.position).map((row) => row.id)
       : this.rivals.filter((r) => !r.done).map((r) => r.id);
+    // Boss challenges without a rival car (drift score / time trial) still
+    // record the boss themselves: beating their score or clock defeats them.
+    const boss = bossByMissionId(m.id);
+    const allRivalIds = boss && !rivalIds.includes(boss.id) ? [...rivalIds, boss.id] : rivalIds;
+    const allDefeated = boss && won && !defeated.includes(boss.id) ? [...defeated, boss.id] : defeated;
     const beforeMilestones = new Set(pr.data.career.milestones);
-    const outcome = record ? pr.completeEvent(m.id, won, this.elapsed, this.position, rivalIds, won ? defeated : [], m.kind === "drift" ? this.driftBest : this.host.score()) : null;
-    const newNamedRivals = outcome?.newRivals.filter((id) => CAREER_RIVALS.some((r) => r.id === id)) ?? [];
+    const outcome = record ? pr.completeEvent(m.id, won, this.elapsed, this.position, allRivalIds, won ? allDefeated : [], m.kind === "drift" ? this.driftBest : this.host.score()) : null;
+    const newNamedRivals = outcome?.newRivals.filter((id) => isBossId(id)) ?? [];
     let cash = 0, reputation = 0, rivalCash = 0, newBest = false;
     if (won && outcome) {
       cash = outcome.firstWin ? m.cash : Math.round(m.cash * 0.3);
-      // Only the five named career rivals grant the one-time invitation bonus.
+      // The one-time named-boss bonus ($750 / +50 rep) applies to all 50 ladder bosses.
       rivalCash = newNamedRivals.length * 750;
       reputation = (outcome.firstWin ? meta.reputation : 0) + newNamedRivals.length * 50;
       newBest = m.kind === "drift" ? pr.record(`mission:${m.id}:score`, this.driftBest) : pr.record(key, +Math.max(0.1, this.elapsed).toFixed(1), false);
@@ -382,7 +436,7 @@ export class Director {
       pr.addReputation(reputation);
       pr.discover(`event:${m.id}`);
       pr.stat("missions", 1);
-      const namedRivals = outcome.newRivals.filter((id) => CAREER_RIVALS.some((r) => r.id === id)).length;
+      const namedRivals = outcome.newRivals.filter((id) => isBossId(id)).length;
       if (namedRivals) pr.stat("rivals", namedRivals);
     }
     if (newNamedRivals.length) this.host.reward("RIVAL DEFEATED", newNamedRivals.map((id) => rivalProfile(id)?.name ?? id).join(", "));
@@ -393,7 +447,7 @@ export class Director {
     this.result = {
       id: m.id, name: m.name, kind: KIND_LABEL[m.kind], won: won && record, detail, cash: cash + rivalCash, time: this.elapsed,
       best: m.kind === "drift" ? pr.best(`mission:${m.id}:score`) ?? null : pr.best(key) ?? null, newBest,
-      first: outcome?.firstWin ?? false, reputation, position: this.position, rivalDefeated: won && record ? defeated : [],
+      first: outcome?.firstWin ?? false, reputation, position: this.position, rivalDefeated: won && record ? allDefeated : [],
       unlockedCar: outcome?.newCars[0], milestones, recorded: record, race: race ? { ...race, championship: this.championshipSummary ?? race.championship } : undefined,
     };
     this.host.finishMission();
@@ -451,7 +505,7 @@ export class Director {
     if (m.kind === "drift") this.driftBest = Math.max(this.driftBest, this.host.driftScore());
     const lostHp = Math.max(0, this.lastHp - p.health);
     this.lastHp = p.health;
-    const { finish } = this.spots.get(m.id)!;
+    const { finish } = this.spot(m.id);
     const there = m.kind !== "pursuit" && this.planner.arrived(p.x, p.y, p.z, finish, 10);
 
     this.updateRivals(dt, remaining, this.elapsed * 1000);
@@ -683,12 +737,12 @@ export class Director {
       e.routeLength = this.planner.total;
       if (offer.kind === "race" || offer.kind === "rival") {
         const profile = offer.rivalId ? rivalProfile(offer.rivalId) : null;
-        const specs = profile ? [{ name: profile.name, body: profile.body, color: profile.color, skill: profile.skill, personality: profile.personality }] : [
-          { name: "Pico", body: "hatch" as const, color: 0x20a4f3, skill: 0.72, personality: "aggressive" as const },
-          { name: "Dahlia", body: "coupe" as const, color: 0xff4f81, skill: 0.76, personality: "technical" as const },
+        const specs = profile ? [{ id: profile.id, name: profile.name, body: profile.body, color: profile.color, skill: profile.skill, personality: profile.personality }] : [
+          { id: "pico", name: "Pico", body: "hatch" as const, color: 0x20a4f3, skill: 0.72, personality: "aggressive" as const },
+          { id: "dahlia", name: "Dahlia", body: "coupe" as const, color: 0xff4f81, skill: 0.76, personality: "technical" as const },
         ];
         specs.forEach((r, i) => {
-          const car = new RailCar(factory, city, scene, r.name, r.body, r.color, 47 * r.skill * (0.88 + offer.difficulty * 0.04), i % 2 ? 1.8 : -1.8, r.personality);
+          const car = new RailCar(factory, city, scene, r.name, r.body, r.color, 47 * r.skill * (0.88 + offer.difficulty * 0.04), i % 2 ? 1.8 : -1.8, r.personality, "normal", r.id, this.driveFor(r.id, r.personality));
           const lead = i === 0 ? 3 : 10;
           car.drive(this.planner, { x: offer.start.x + Math.sin(offer.start.yaw) * lead, z: offer.start.z + Math.cos(offer.start.yaw) * lead, yaw: offer.start.yaw }, offer.finish);
           this.rivals.push(car);
