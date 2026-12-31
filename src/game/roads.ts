@@ -37,6 +37,38 @@ export function districtAt(x: number, z: number): District {
   return Math.abs(x) < 170 && Math.abs(z) < 170 ? "downtown" : "midtown";
 }
 
+/**
+ * Predefined world-event slots: four anchor points per district. Generated
+ * street offers are assigned the slot whose anchor is nearest their start,
+ * so moving a spawn point or regenerating an offer inside the same logical
+ * event keeps ONE saved identity (and therefore one reward history:
+ * 100% first win, then 25%, then 0% — see Progress.worldRewardFactor).
+ * This replaces coordinate-derived IDs, which minted a fresh full-price
+ * identity on every random spawn.
+ */
+export const WORLD_DISTRICT_SLOTS: Record<District, readonly (readonly [number, number])[]> = {
+  downtown: [[-85, -85], [85, -85], [-85, 85], [85, 85]],
+  midtown: [[-255, -255], [255, -255], [-255, 255], [255, 255]],
+  industrial: [[-480, -200], [-640, 0], [-480, 200], [-640, -280]],
+  commercial: [[-480, 420], [-640, 560], [-480, 640], [-640, 380]],
+  residential: [[-170, 480], [170, 480], [0, 640], [260, 420]],
+  mountain: [[-300, -550], [300, -550], [0, -700], [-150, -450]],
+  coast: [[480, -150], [640, 150], [480, 200], [620, -300]],
+};
+
+/** Stable logical identity for a generated world offer at (x, z). Pure: safe to unit-test. */
+export function worldSlotId(kind: string, x: number, z: number): string {
+  const district = districtAt(x, z);
+  const anchors = WORLD_DISTRICT_SLOTS[district];
+  let slot = 0, best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < anchors.length; i++) {
+    const dx = anchors[i][0] - x, dz = anchors[i][1] - z;
+    const d = dx * dx + dz * dz;
+    if (d < best) { best = d; slot = i; }
+  }
+  return `world:${kind}:${district}:${slot}`;
+}
+
 type XZ = readonly [number, number];
 interface RoadOpts { kind?: RoadKind; name: string; via?: XZ[]; arch?: number; half?: number; core?: boolean }
 const CELL = 40;

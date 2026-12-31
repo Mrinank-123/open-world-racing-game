@@ -4,16 +4,18 @@ import { CARS } from "../game/vehicles";
 import { NO_UPGRADES } from "../game/player";
 import {
   BODY_MODS, DECALS, PAINTS, PAINT_FINISHES, RIM_COLORS, RIM_STYLES, UPGRADE_KEYS, UPGRADE_LABEL,
-  WHEEL_FINISHES, appearanceFromSettings, defaultAppearance, performanceStats, upgradeLevel, withAppearance,
+  WHEEL_FINISHES, appearanceFromSettings, defaultAppearance, normalizeUpgrades, performanceStats, upgradeLevel, withAppearance,
   type UpgradeKey,
 } from "../game/garage";
-import type { BodyStyle, CarId, Settings } from "../game/types";
+import type { BodyStyle, CarClass, CarId, Settings } from "../game/types";
+import { COLLECTION_TIERS } from "../game/career";
 import { money } from "./shared";
 
 type Tab = "collection" | "style" | "performance" | "history";
 interface ConfirmState { kind: "car" | "upgrade" | "sell"; id: CarId; key?: UpgradeKey; cost: number; label: string }
 
-const BODY_LABEL: Record<BodyStyle, string> = { coupe: "Coupé", hatch: "Hatch", muscle: "Muscle", super: "Supercar", sedan: "Sedan", suv: "SUV", van: "Van" };
+const BODY_LABEL: Record<BodyStyle, string> = { coupe: "Coupé", hatch: "Hatch", muscle: "Muscle", super: "Supercar", sedan: "Sedan", suv: "SUV", van: "Van", exotic: "Exotic", hyper: "Hypercar" };
+const CAR_CLASS_LABEL: Record<CarClass, string> = { street: "Street", muscle: "Muscle", sports: "Sports", highperf: "High-Performance", supercar: "Supercar", hypercar: "Hypercar", prestige: "Prestige" };
 const tabLabels: [Tab, string][] = [["collection", "Collection"], ["style", "Paint & body"], ["performance", "Performance"], ["history", "History"]];
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
@@ -31,8 +33,8 @@ function StatLine({ label, stock, current, unit, digits = 1 }: { label: string; 
   );
 }
 
-export function GaragePanel({ progress, settings, onChange, onPreview, onDrive }: {
-  progress: Progress; settings: Settings; onChange: (s: Settings) => void; onPreview: (id: CarId | null) => void; onDrive: () => void;
+export function GaragePanel({ progress, settings, onChange, onPreview, onDrive, onDealership }: {
+  progress: Progress; settings: Settings; onChange: (s: Settings) => void; onPreview: (id: CarId | null) => void; onDrive: () => void; onDealership?: () => void;
 }) {
   useSyncExternalStore(progress.subscribe, progress.getVersion);
   const [view, setView] = useState<CarId>(settings.carId);
@@ -98,22 +100,47 @@ export function GaragePanel({ progress, settings, onChange, onPreview, onDrive }
     </div>
   );
 
+  const ownedCars = CARS.filter((c) => progress.owns(c.id));
+  const collectionValue = ownedCars.reduce((s, c) => s + c.price, 0);
+  const priciest = ownedCars.reduce<typeof spec | null>((best, c) => (!best || c.price > best.price ? c : best), null);
+  const nextTier = COLLECTION_TIERS.find((tier) => d.owned.length < tier.count);
+  const viewUpgrades = normalizeUpgrades(progress.data.cars[spec.id]?.upgrades);
+  const viewUpgradeTotal = UPGRADE_KEYS.reduce((s, k) => s + upgradeLevel(viewUpgrades, k), 0);
+  const modTotal = (id: CarId) => {
+    const u = normalizeUpgrades(progress.data.cars[id]?.upgrades);
+    return UPGRADE_KEYS.reduce((s, k) => s + upgradeLevel(u, k), 0);
+  };
+
   const collection = (
-    <div className="mt-3 grid grid-cols-2 gap-2">
-      {CARS.map((car) => {
-        const own = progress.owns(car.id), reason = own ? null : progress.carLockReason(car.id), isView = car.id === spec.id;
-        return (
-          <button key={car.id} onClick={() => pickCar(car.id)}
-            className={`relative overflow-hidden rounded-2xl border p-3 text-left transition ${isView ? "border-amber-300 bg-amber-300/10" : "border-white/10 bg-white/5 hover:border-white/30"} ${reason ? "opacity-65" : ""}`}>
-            <span className="absolute -right-5 -top-5 h-16 w-16 rounded-full opacity-50 blur-xl" style={{ background: car.color }} />
-            <span className="block font-display text-sm font-bold italic">{car.name}</span>
-            <span className="mt-0.5 block text-[10px] uppercase tracking-wider text-white/40">{BODY_LABEL[car.body]}</span>
-            <span className="mt-2 block text-[11px] leading-snug text-white/55">{own ? settings.carId === car.id ? "✓ Selected" : "Owned" : reason ? `🔒 ${reason}` : money(car.price)}</span>
-            <span className="mt-2 block text-[10px] tabular-nums text-cyan-200/70">{Math.round(car.topSpeed * 3.6)} km/h • {car.accel.toFixed(0)} accel</span>
-          </button>
-        );
-      })}
-    </div>
+    <>
+      <div className="mt-3 rounded-2xl border border-white/10 bg-gradient-to-r from-amber-300/10 via-white/5 to-cyan-300/10 p-3" data-collection-header>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="font-display text-base font-bold italic">Collection {ownedCars.length}/{CARS.length}</p>
+            <p className="mt-0.5 text-[11px] text-white/55">Value <span className="font-bold text-amber-200">{money(collectionValue)}</span>{priciest && priciest.price > 0 ? ` • Priciest: ${priciest.name}` : ""}</p>
+          </div>
+          {onDealership && <button onClick={onDealership} className="shrink-0 rounded-lg bg-gradient-to-r from-amber-400 to-rose-500 px-3 py-2 font-display text-[11px] font-bold italic text-slate-950">🏎️ DEALERSHIP</button>}
+        </div>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-cyan-300 transition-all" style={{ width: `${Math.round((ownedCars.length / CARS.length) * 100)}%` }} /></div>
+        <p className="mt-1.5 text-[10px] text-white/45">{nextTier ? `Own ${nextTier.count - d.owned.length} more car${nextTier.count - d.owned.length === 1 ? "" : "s"} for ${nextTier.title} (+${money(nextTier.cash)})` : "Every car in Fugitive Coast is yours 👑"}</p>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        {CARS.map((car) => {
+          const own = progress.owns(car.id), reason = own ? null : progress.carLockReason(car.id), isView = car.id === spec.id;
+          const mods = own ? modTotal(car.id) : 0;
+          return (
+            <button key={car.id} onClick={() => pickCar(car.id)} data-car-card={car.id}
+              className={`relative overflow-hidden rounded-2xl border p-3 text-left transition ${isView ? "border-amber-300 bg-amber-300/10" : "border-white/10 bg-white/5 hover:border-white/30"} ${reason ? "opacity-65" : ""}`}>
+              <span className="absolute -right-5 -top-5 h-16 w-16 rounded-full opacity-50 blur-xl" style={{ background: car.color }} />
+              <span className="block font-display text-sm font-bold italic">{car.name}</span>
+              <span className="mt-0.5 block text-[10px] uppercase tracking-wider text-white/40">{CAR_CLASS_LABEL[car.cls]} • {BODY_LABEL[car.body]}</span>
+              <span className="mt-2 block text-[11px] leading-snug text-white/55">{own ? settings.carId === car.id ? "✓ Selected" : "Owned" : reason ? `🔒 ${reason}` : money(car.price)}</span>
+              <span className="mt-1 block text-[10px] tabular-nums text-cyan-200/70">{Math.round(car.topSpeed * 3.6)} km/h • {car.accel.toFixed(0)} accel{own && mods ? ` • ${mods}/24 mods` : ""}{priciest?.id === car.id && car.price > 0 ? " • ★ top value" : ""}</span>
+            </button>
+          );
+        })}
+      </div>
+    </>
   );
 
   const stylePanel = active ? (
@@ -209,7 +236,7 @@ export function GaragePanel({ progress, settings, onChange, onPreview, onDrive }
       <div className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-black/30 p-1">
         {tabLabels.map(([id, label]) => <button key={id} onClick={() => { setTab(id); setConfirm(null); }} className={`rounded-lg px-1 py-2 font-display text-[10px] font-bold ${tab === id ? "bg-amber-400 text-slate-950" : "text-white/50 hover:bg-white/10"}`}>{label}</button>)}
       </div>
-      {tab === "collection" && <>{collection}<div className="mt-3 rounded-2xl bg-white/5 p-3"><p className="font-display text-lg font-bold italic">{spec.name}</p><p className="mb-2 text-xs text-white/50">{spec.tagline}</p>{!owned && <button onClick={requestCar} disabled={!!lockReason} className="mt-2 w-full rounded-xl bg-gradient-to-r from-amber-400 to-rose-500 py-2.5 font-display text-base font-bold italic text-slate-950 disabled:from-slate-600 disabled:to-slate-600 disabled:text-white/50">{lockReason ?? `Buy for ${money(spec.price)}`}</button>}{owned && <><p className="text-xs text-emerald-300">{selected ? "✓ Selected for free roam, races and crew" : "Select this car to use it"}</p>{spec.id !== "vesper" && <button onClick={requestSell} className="mt-2 w-full rounded-xl border border-rose-300/25 py-2 font-display text-xs font-bold text-rose-200 hover:bg-rose-300/10">Sell car • refund {money(Math.floor(spec.price * 0.35))}</button>}</>}</div></>}
+      {tab === "collection" && <>{collection}<div className="mt-3 rounded-2xl bg-white/5 p-3"><p className="font-display text-lg font-bold italic">{spec.name}</p><p className="mb-2 text-xs text-white/50">{spec.tagline} • {CAR_CLASS_LABEL[spec.cls]}{spec.drive ? ` • ${spec.drive.toUpperCase()}` : ""}</p>{owned && <p className="mb-2 text-[11px] text-cyan-200/80">Installed upgrades: {viewUpgradeTotal}/24 levels</p>}{!owned && <button onClick={requestCar} disabled={!!lockReason} className="mt-2 w-full rounded-xl bg-gradient-to-r from-amber-400 to-rose-500 py-2.5 font-display text-base font-bold italic text-slate-950 disabled:from-slate-600 disabled:to-slate-600 disabled:text-white/50">{lockReason ?? `Buy for ${money(spec.price)}`}</button>}{owned && <><p className="text-xs text-emerald-300">{selected ? "✓ Selected for free roam, races and crew" : "Select this car to use it"}</p>{spec.id !== "vesper" && <button onClick={requestSell} className="mt-2 w-full rounded-xl border border-rose-300/25 py-2 font-display text-xs font-bold text-rose-200 hover:bg-rose-300/10">Sell car • refund {money(Math.floor(spec.price * 0.35))}</button>}</>}</div></>}
       {tab === "style" && stylePanel}
       {tab === "performance" && performancePanel}
       {tab === "history" && historyPanel}

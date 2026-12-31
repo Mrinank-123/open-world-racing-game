@@ -18,7 +18,7 @@ import { assistedPace } from "./race-ai";
 import { CAREER_RIVALS, bossDefeated, bossDifficultyFloor, bossUnlocked, careerMeta, eventUnlocked, rivalProfile, syncCareerProgress } from "./career";
 import { BOSSES, bossById, bossByMissionId, bossDriveProfile, isBossId, type BossTier } from "./bosses";
 import { DRIFT_ZONES, TRAPS } from "./activities";
-import { districtAt, type District } from "./roads";
+import { districtAt, worldSlotId, type District } from "./roads";
 import type { Track } from "./tracks";
 
 export interface DirectorHost {
@@ -653,7 +653,7 @@ export class Director {
       // A supply drop is a destination, not a crate in the player's grid slot.
       if (kind === "drop" && b) { x = b.x; z = b.z; }
       const place = city.junctionName(a.x, a.z);
-      id = `world:${kind}:${city.net.under(a.x, a.z, 2)?.e.id ?? 0}:${Math.round(a.x)}:${Math.round(a.z)}${b ? `:${Math.round(b.x)}:${Math.round(b.z)}` : ""}`;
+      id = worldSlotId(kind, a.x, a.z);
       name = `${WORLD_LABEL[kind]} — ${place}`;
       if (kind === "rival") {
         const eligible = CAREER_RIVALS.filter((r) => pr.level >= r.unlock.level && (r.unlock.rivals ?? []).every((id) => pr.data.career.rivals[id]?.defeated));

@@ -10,8 +10,18 @@ export type Difficulty = "rookie" | "pro" | "legend";
 /** Race World difficulty is independent so existing police-save compatibility is preserved. */
 export type RaceDifficulty = "easy" | "normal" | "hard" | "expert";
 export type RivalPersonality = "aggressive" | "defensive" | "technical" | "opportunistic" | "unpredictable" | "speed" | "balanced";
-export type CarId = "vesper" | "kestrel" | "brutus" | "meridian" | "bastion" | "halcyon";
-export type BodyStyle = "coupe" | "hatch" | "muscle" | "super" | "sedan" | "suv" | "van";
+export type CarId =
+  | "vesper" | "kestrel" | "cobalt" | "driftline"
+  | "brutus" | "copperhead" | "thunderline" | "outlaw"
+  | "meridian" | "northwind" | "solstice" | "ackermann" | "kaiju" | "alpen"
+  | "halcyon" | "vantara" | "okami" | "ferrante"
+  | "velozza" | "aerion" | "taurino"
+  | "regalis" | "apex"
+  | "bastion" | "banks" | "fennec" | "nightjar" | "heritage";
+export type BodyStyle = "coupe" | "hatch" | "muscle" | "super" | "sedan" | "suv" | "van" | "exotic" | "hyper";
+/** Dealership catalogue classes, cheapest to most prestigious. */
+export type CarClass = "street" | "muscle" | "sports" | "highperf" | "supercar" | "hypercar" | "prestige";
+export type Drivetrain = "fwd" | "rwd" | "awd";
 export type Tone = "gold" | "red" | "cyan" | "green" | "white";
 export type PursuitState = "none" | "chase" | "searching" | "cooldown" | "escape";
 export type GamePhase = "menu" | "countdown" | "playing" | "arrest" | "wreck" | "over";
@@ -68,6 +78,10 @@ export interface CarSpec {
   name: string;
   tagline: string;
   body: BodyStyle;
+  /** Catalogue class for the dealership; legacy cars carry their original class. */
+  cls: CarClass;
+  /** Drivetrain character; undefined on legacy cars plays as neutral RWD balance. */
+  drive?: Drivetrain;
   topSpeed: number; // m/s
   accel: number;
   handling: number;

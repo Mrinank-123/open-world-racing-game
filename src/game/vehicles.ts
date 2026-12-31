@@ -9,12 +9,41 @@ import { disposeResources, materialTextures } from "./resources";
 export { RIM_STYLES } from "./garage";
 
 export const CARS: CarSpec[] = [
-  { id: "vesper", name: "Vesper S6", tagline: "Balanced all-rounder", body: "coupe", topSpeed: 62, accel: 24, handling: 1.05, nitro: 0.9, brake: 1.0, mass: 1.0, grip: 1.0, drift: 1.0, color: "#c3102f", price: 0, level: 1 },
-  { id: "kestrel", name: "Kestrel RS", tagline: "Grippy, darts into corners", body: "hatch", topSpeed: 57, accel: 26, handling: 1.25, nitro: 0.8, brake: 1.1, mass: 0.85, grip: 1.14, drift: 0.85, color: "#0b6fe0", price: 5500, level: 2 },
-  { id: "brutus", name: "Brutus V8", tagline: "Loose tail, born to drift", body: "muscle", topSpeed: 68, accel: 29, handling: 1.0, nitro: 1.1, brake: 0.9, mass: 1.25, grip: 0.9, drift: 1.35, color: "#f0a400", price: 9000, level: 4, unlockEvents: ["downtown-drift"] },
-  { id: "meridian", name: "Meridian R", tagline: "Composed, strong brakes", body: "sedan", topSpeed: 64, accel: 25, handling: 1.12, nitro: 1.0, brake: 1.15, mass: 1.1, grip: 1.05, drift: 1.0, color: "#1e9e5a", price: 12000, level: 6, unlockRivals: ["vega"] },
-  { id: "bastion", name: "Bastion X", tagline: "Heavy, planted, shoves cops", body: "suv", topSpeed: 58, accel: 23, handling: 1.0, nitro: 0.9, brake: 1.2, mass: 1.6, grip: 0.95, drift: 0.72, color: "#7a3fd1", price: 15000, level: 8, unlockRivals: ["atlas"] },
-  { id: "halcyon", name: "Halcyon GT", tagline: "Fastest and very sharp", body: "super", topSpeed: 78, accel: 33, handling: 1.14, nitro: 1.2, brake: 1.1, mass: 0.95, grip: 1.18, drift: 0.9, color: "#e9edf3", price: 42000, level: 10, unlockRivals: ["sable"] },
+  // ---------------------------------------------------------- Street & starter
+  { id: "vesper", name: "Vesper S6", tagline: "Balanced all-rounder", body: "coupe", cls: "street", topSpeed: 62, accel: 24, handling: 1.05, nitro: 0.9, brake: 1.0, mass: 1.0, grip: 1.0, drift: 1.0, color: "#c3102f", price: 0, level: 1 },
+  { id: "kestrel", name: "Kestrel RS", tagline: "Grippy, darts into corners", body: "hatch", cls: "street", topSpeed: 57, accel: 26, handling: 1.25, nitro: 0.8, brake: 1.1, mass: 0.85, grip: 1.14, drift: 0.85, color: "#0b6fe0", price: 5500, level: 2 },
+  { id: "cobalt", name: "Cobalt S", tagline: "Frugal hatch, friendly limits", body: "hatch", cls: "street", drive: "fwd", topSpeed: 56, accel: 25, handling: 1.18, nitro: 0.8, brake: 1.05, mass: 0.88, grip: 1.1, drift: 0.8, color: "#2a9d8f", price: 7500, level: 2 },
+  { id: "driftline", name: "Driftline 240", tagline: "Tail-happy starter drift coupe", body: "coupe", cls: "street", drive: "rwd", topSpeed: 60, accel: 27, handling: 1.12, nitro: 0.9, brake: 1.0, mass: 0.95, grip: 0.98, drift: 1.45, color: "#e36414", price: 11500, level: 3 },
+  // ---------------------------------------------------------- Muscle
+  { id: "brutus", name: "Brutus V8", tagline: "Loose tail, born to drift", body: "muscle", cls: "muscle", topSpeed: 68, accel: 29, handling: 1.0, nitro: 1.1, brake: 0.9, mass: 1.25, grip: 0.9, drift: 1.35, color: "#f0a400", price: 9000, level: 4, unlockEvents: ["downtown-drift"] },
+  { id: "copperhead", name: "Copperhead V8", tagline: "Big torque, bigger attitude", body: "muscle", cls: "muscle", drive: "rwd", topSpeed: 70, accel: 30, handling: 0.98, nitro: 1.05, brake: 0.92, mass: 1.22, grip: 0.92, drift: 1.38, color: "#b7410e", price: 19000, level: 5 },
+  { id: "thunderline", name: "Thunderline GT500", tagline: "Long hood, longer burnouts", body: "muscle", cls: "muscle", drive: "rwd", topSpeed: 74, accel: 32, handling: 1.0, nitro: 1.15, brake: 0.95, mass: 1.28, grip: 0.94, drift: 1.3, color: "#37505c", price: 36000, level: 7 },
+  { id: "outlaw", name: "Outlaw 440", tagline: "Untamed big-block bruiser", body: "muscle", cls: "muscle", drive: "rwd", topSpeed: 77, accel: 33, handling: 0.96, nitro: 1.2, brake: 0.9, mass: 1.3, grip: 0.9, drift: 1.42, color: "#191919", price: 54000, level: 8 },
+  // ---------------------------------------------------------- Modern sports
+  { id: "meridian", name: "Meridian R", tagline: "Composed, strong brakes", body: "sedan", cls: "sports", topSpeed: 64, accel: 25, handling: 1.12, nitro: 1.0, brake: 1.15, mass: 1.1, grip: 1.05, drift: 1.0, color: "#1e9e5a", price: 12000, level: 6, unlockRivals: ["vega"] },
+  { id: "northwind", name: "Northwind S2000", tagline: "Featherweight roadster reflexes", body: "coupe", cls: "sports", drive: "rwd", topSpeed: 68, accel: 29, handling: 1.3, nitro: 0.95, brake: 1.1, mass: 0.82, grip: 1.12, drift: 1.15, color: "#e9c46a", price: 24000, level: 5 },
+  { id: "solstice", name: "Solstice Cabrio", tagline: "Open-top momentum gambler", body: "coupe", cls: "sports", drive: "rwd", topSpeed: 69, accel: 30, handling: 1.26, nitro: 1.0, brake: 1.08, mass: 0.9, grip: 1.1, drift: 1.25, color: "#49b6ff", price: 28500, level: 6 },
+  { id: "ackermann", name: "Ackermann M2", tagline: "Precision coupe, surgeon brakes", body: "coupe", cls: "sports", drive: "rwd", topSpeed: 72, accel: 31, handling: 1.22, nitro: 1.05, brake: 1.15, mass: 1.05, grip: 1.12, drift: 1.1, color: "#4a6fa5", price: 32000, level: 6 },
+  { id: "kaiju", name: "Kaiju GT-A", tagline: "AWD hammer, launches like a catapult", body: "coupe", cls: "sports", drive: "awd", topSpeed: 73, accel: 33, handling: 1.1, nitro: 1.1, brake: 1.12, mass: 1.35, grip: 1.24, drift: 0.88, color: "#8d99ae", price: 49000, level: 7 },
+  { id: "alpen", name: "Alpen C4S", tagline: "Rear-engine balance, alpine poise", body: "coupe", cls: "sports", drive: "awd", topSpeed: 74, accel: 32, handling: 1.28, nitro: 1.05, brake: 1.25, mass: 1.18, grip: 1.16, drift: 0.95, color: "#d00000", price: 61000, level: 8 },
+  // ---------------------------------------------------------- High-performance
+  { id: "halcyon", name: "Halcyon GT", tagline: "Fastest and very sharp", body: "super", cls: "highperf", topSpeed: 78, accel: 33, handling: 1.14, nitro: 1.2, brake: 1.1, mass: 0.95, grip: 1.18, drift: 0.9, color: "#e9edf3", price: 42000, level: 10, unlockRivals: ["sable"] },
+  { id: "vantara", name: "Vantara RS", tagline: "Front-engine stormer, rear-drive purity", body: "super", cls: "highperf", drive: "rwd", topSpeed: 80, accel: 35, handling: 1.16, nitro: 1.15, brake: 1.12, mass: 1.0, grip: 1.14, drift: 1.0, color: "#ff7b00", price: 92000, level: 9 },
+  { id: "okami", name: "Okami GT", tagline: "All-weather completeness, wolf hunger", body: "coupe", cls: "highperf", drive: "awd", topSpeed: 81, accel: 36, handling: 1.12, nitro: 1.15, brake: 1.15, mass: 1.22, grip: 1.24, drift: 0.9, color: "#e0e1dd", price: 108000, level: 9 },
+  { id: "ferrante", name: "Ferrante F8", tagline: "Mid-engine exotic, opera at 8,000 rpm", body: "exotic", cls: "highperf", drive: "rwd", topSpeed: 84, accel: 38, handling: 1.2, nitro: 1.2, brake: 1.18, mass: 0.98, grip: 1.13, drift: 1.05, color: "#d90429", price: 148000, level: 10 },
+  // ---------------------------------------------------------- Supercars
+  { id: "velozza", name: "Velozza Torro", tagline: "Wedge exotic, telepathic steering", body: "exotic", cls: "supercar", drive: "rwd", topSpeed: 87, accel: 39, handling: 1.15, nitro: 1.2, brake: 1.2, mass: 1.05, grip: 1.16, drift: 1.02, color: "#2ec4b6", price: 185000, level: 10 },
+  { id: "aerion", name: "Aerion 770S", tagline: "Featherweight scalpel, carbon everywhere", body: "exotic", cls: "supercar", drive: "rwd", topSpeed: 88, accel: 40, handling: 1.3, nitro: 1.15, brake: 1.22, mass: 0.88, grip: 1.2, drift: 1.08, color: "#4361ee", price: 209000, level: 10 },
+  { id: "taurino", name: "Taurino EVO", tagline: "AWD exotic bruiser, all-weather violence", body: "exotic", cls: "supercar", drive: "awd", topSpeed: 89, accel: 41, handling: 1.12, nitro: 1.25, brake: 1.18, mass: 1.18, grip: 1.26, drift: 0.92, color: "#f77f00", price: 235000, level: 10 },
+  // ---------------------------------------------------------- Hypercars
+  { id: "regalis", name: "Regalis Veyra", tagline: "1,500-horsepower grand tourer royalty", body: "hyper", cls: "hypercar", drive: "awd", topSpeed: 95, accel: 43, handling: 1.1, nitro: 1.3, brake: 1.2, mass: 1.25, grip: 1.28, drift: 0.85, color: "#14213d", price: 449000, level: 10, unlockRivals: ["aurelian-cross"] },
+  { id: "apex", name: "Apex One", tagline: "Rear-drive hypercar, respect not required", body: "hyper", cls: "hypercar", drive: "rwd", topSpeed: 97, accel: 44, handling: 1.18, nitro: 1.35, brake: 1.15, mass: 1.1, grip: 1.18, drift: 1.12, color: "#0b0b0f", price: 549000, level: 10, unlockRivals: ["kingmaker"] },
+  // ---------------------------------------------------------- Special prestige
+  { id: "bastion", name: "Bastion X", tagline: "Heavy, planted, shoves cops", body: "suv", cls: "prestige", topSpeed: 58, accel: 23, handling: 1.0, nitro: 0.9, brake: 1.2, mass: 1.6, grip: 0.95, drift: 0.72, color: "#7a3fd1", price: 15000, level: 8, unlockRivals: ["atlas"] },
+  { id: "banks", name: "Banks Sleeper", tagline: "Looks like tax season. Drives like trouble.", body: "sedan", cls: "prestige", drive: "awd", topSpeed: 75, accel: 34, handling: 1.02, nitro: 1.1, brake: 1.1, mass: 1.2, grip: 1.18, drift: 0.9, color: "#6c757d", price: 47000, level: 6 },
+  { id: "fennec", name: "Fennec Rally", tagline: "Desert-fox rally hatch, summit weapon", body: "hatch", cls: "prestige", drive: "awd", topSpeed: 66, accel: 30, handling: 1.2, nitro: 0.95, brake: 1.15, mass: 1.05, grip: 1.26, drift: 1.08, color: "#ffd60a", price: 44000, level: 7, unlockEvents: ["climb"] },
+  { id: "nightjar", name: "Nightjar S", tagline: "Shadow-spec GT, silent until it is not", body: "super", cls: "prestige", drive: "rwd", topSpeed: 82, accel: 37, handling: 1.18, nitro: 1.2, brake: 1.14, mass: 0.96, grip: 1.15, drift: 1.0, color: "#212529", price: 135000, level: 10, unlockRivals: ["sable"] },
+  { id: "heritage", name: "Meridian Heritage", tagline: "1960s grand-tourer soul, modern brakes", body: "coupe", cls: "prestige", drive: "rwd", topSpeed: 79, accel: 34, handling: 1.24, nitro: 1.05, brake: 1.08, mass: 1.02, grip: 1.1, drift: 1.22, color: "#588157", price: 189000, level: 10, unlockEvents: ["kingmaker"] },
 ];
 
 type Pt = [number, number];
@@ -60,6 +89,18 @@ const PROFILES: Record<BodyStyle, Profile> = {
     top: [[-2.4, 1.14], [-2.34, 1.22], [1.55, 1.22], [2.2, 1.05], [2.34, 0.82]],
     cabin: [[0.64, 1.2], [0.68, 2.04], [0.95, 2.08], [1.25, 2.0], [1.9, 1.16]],
     yb: 0.36, wf: 1.5, wr: -1.5, rad: 0.4, width: 2.04, headY: 0.86, tailY: 0.98, spoiler: "none", cargo: true,
+  },
+  exotic: {
+    // Mid-engine wedge: long tail deck, cab-forward glasshouse, low nose.
+    top: [[-2.25, 0.78], [-2.2, 0.98], [-1.6, 1.0], [-0.8, 0.94], [0.9, 0.88], [1.7, 0.76], [2.15, 0.6], [2.3, 0.5]],
+    cabin: [[-1.3, 0.95], [-0.75, 1.22], [-0.15, 1.27], [0.35, 1.2], [1.15, 0.85]],
+    yb: 0.22, wf: 1.45, wr: -1.42, rad: 0.36, width: 2.12, headY: 0.5, tailY: 0.84, spoiler: "wing",
+  },
+  hyper: {
+    // Long-tail hypercar: extreme width, big tail wing line, deep diffuser zone.
+    top: [[-2.35, 0.8], [-2.3, 1.05], [-1.9, 1.06], [-1.0, 0.98], [0.8, 0.92], [1.8, 0.78], [2.25, 0.62], [2.4, 0.52]],
+    cabin: [[-1.05, 0.95], [-0.55, 1.2], [0.0, 1.24], [0.4, 1.17], [1.25, 0.85]],
+    yb: 0.2, wf: 1.5, wr: -1.46, rad: 0.37, width: 2.16, headY: 0.52, tailY: 0.9, spoiler: "wing",
   },
 };
 

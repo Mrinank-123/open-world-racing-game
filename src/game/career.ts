@@ -184,6 +184,13 @@ export const LEGACY_EVENT_IDS = [
 /** Separate achievement for clearing the full expanded 60-event career. */
 export const GRAND_TOUR = { milestoneId: "grand-tour", title: "Grand Tour", cash: 30000, reputation: 1000 } as const;
 
+/** One-time fleet-size grants, from the first paddock to the full 28-car collection. */
+export const COLLECTION_TIERS: { count: number; milestoneId: string; title: string; cash: number; reputation: number }[] = [
+  { count: 10, milestoneId: "collection-10", title: "Car Collector", cash: 10000, reputation: 150 },
+  { count: 20, milestoneId: "collection-20", title: "Fleet Baron", cash: 40000, reputation: 400 },
+  { count: 28, milestoneId: "collection-28", title: "Showroom Sovereign", cash: 110000, reputation: 800 },
+];
+
 const DIFFICULTY_ORDER: RaceDifficulty[] = ["easy", "normal", "hard", "expert"];
 
 /**
@@ -217,6 +224,14 @@ export function syncCareerProgress(progress: Progress) {
     }
   }
   if (progress.data.owned.length >= 3) progress.milestone("garage-three", "Garage Party");
+  // Collection milestones: one-time grants at fleet-size thresholds. The
+  // milestone() guard makes sell/rebuy cycles unable to farm them.
+  for (const tier of COLLECTION_TIERS) {
+    if (progress.data.owned.length >= tier.count && progress.milestone(tier.milestoneId, tier.title)) {
+      progress.addCash(tier.cash);
+      progress.addReputation(tier.reputation);
+    }
+  }
   if (progress.level >= 5) progress.milestone("level-five", "Rising Star");
   if (progress.level >= 10) progress.milestone("level-ten", "Coast Legend");
   if ((progress.data.stats.escapes ?? 0) >= 5) progress.milestone("police-ghost", "Ghost Rider");

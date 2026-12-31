@@ -4,7 +4,7 @@ import { CAREER_RIVALS } from "./career";
 import { BOSSES } from "./bosses";
 import {
   RIM_COLORS, UPGRADE_COST, UPGRADE_KEYS, UPGRADE_LABEL, appearanceFromSettings, defaultAppearance,
-  canonicalUpgradeKey, normalizeAppearanceForBody, normalizeUpgrades, upgradeLevel, withUpgradeLevel, type UpgradeInput, type UpgradeKey,
+  canonicalUpgradeKey, normalizeAppearanceForBody, normalizeUpgrades, upgradePriceFor, upgradeLevel, withUpgradeLevel, type UpgradeInput, type UpgradeKey,
 } from "./garage";
 import type { CarAppearance, CarId, Difficulty, Mode, Quality, RaceDifficulty, RunStats, Settings, TimeOfDay, Upgrades, Weather, WorldEventKind } from "./types";
 import {
@@ -17,7 +17,7 @@ export type { UpgradeKey };
 const STORE = "fugitive-coast-save-v2";
 const BACKUP_STORE = "fugitive-coast-save-v2-backup";
 const OLD_STORE = "fugitive-coast-save";
-const CAR_IDS = new Set<CarId>(["vesper", "kestrel", "brutus", "meridian", "bastion", "halcyon"]);
+const CAR_IDS = new Set<CarId>(CARS.map((c) => c.id));
 
 interface CarSave { upgrades: Upgrades; color: string; rim: number; rimColor: string; appearance: CarAppearance }
 interface Prefs { mode: Mode; difficulty: Difficulty; raceDifficulty: RaceDifficulty; raceAssist: boolean; timeOfDay: TimeOfDay; weather: Weather; traffic: number; policeRaces: boolean; quality: Quality; master: number; music: number; sfx: number; shake: number }
@@ -84,6 +84,9 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "raceWin", name: "Top Step", desc: "Win a multiplayer track race", key: "raceWins", target: 1, cash: 2500, xp: 600, icon: "🥇" },
   { id: "crew", name: "Better Together", desc: "Finish a run with a crew", key: "crewRuns", target: 1, cash: 1000, xp: 300, icon: "👥" },
   { id: "cars3", name: "Garage Party", desc: "Own three cars", key: "carsOwned", target: 3, cash: 2500, xp: 600, icon: "🏎️" },
+  { id: "cars8", name: "Street Cred Fleet", desc: "Own eight cars", key: "carsOwned", target: 8, cash: 8000, xp: 1200, icon: "🚗" },
+  { id: "cars15", name: "Half the Showroom", desc: "Own fifteen cars", key: "carsOwned", target: 15, cash: 20000, xp: 2500, icon: "🏙️" },
+  { id: "cars24", name: "Collection Royalty", desc: "Own twenty-four cars", key: "carsOwned", target: 24, cash: 50000, xp: 4000, icon: "👑" },
   { id: "lvl5", name: "Rising Star", desc: "Reach level 5", key: "level", target: 5, cash: 2500, xp: 0, icon: "⭐" },
   { id: "lvl10", name: "Legend of the Coast", desc: "Reach level 10", key: "level", target: 10, cash: 8000, xp: 0, icon: "👑" },
 ];
@@ -447,7 +450,9 @@ export class Progress {
     const canonical = canonicalUpgradeKey(key);
     if (!UPGRADE_KEYS.includes(canonical)) return null;
     const lvl = upgradeLevel(this.look(id).upgrades, canonical);
-    return lvl >= 4 ? null : UPGRADE_COST[lvl];
+    if (lvl >= 4) return null;
+    const spec = CARS.find((c) => c.id === id);
+    return spec ? upgradePriceFor(spec, lvl) : UPGRADE_COST[lvl];
   }
   buyUpgrade(id: CarId, key: UpgradeInput): string | null {
     if (!this.owns(id)) return "Purchase this car first";

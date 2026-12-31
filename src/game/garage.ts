@@ -18,17 +18,17 @@ export const WHEEL_FINISHES: readonly { id: WheelFinish; label: string; descript
   { id: "gold", label: "Gold", description: "Warm metallic" },
 ];
 
-const ALL_STYLES: BodyStyle[] = ["coupe", "hatch", "muscle", "super", "sedan", "suv", "van"];
+const ALL_STYLES: BodyStyle[] = ["coupe", "hatch", "muscle", "super", "sedan", "suv", "van", "exotic", "hyper"];
 export const BODY_MODS: readonly { id: BodyModId; label: string; description: string; styles: readonly BodyStyle[] }[] = [
   { id: "stock", label: "Factory", description: "Original bodywork", styles: ALL_STYLES },
-  { id: "splitter", label: "Front splitter", description: "A low front lip fitted to the bumper", styles: ["coupe", "hatch", "muscle", "super", "sedan"] },
+  { id: "splitter", label: "Front splitter", description: "A low front lip fitted to the bumper", styles: ["coupe", "hatch", "muscle", "super", "sedan", "exotic", "hyper"] },
   { id: "skirts", label: "Side skirts", description: "Body-coloured side extensions", styles: ALL_STYLES },
-  { id: "wing", label: "Rear wing", description: "A rear deck wing with proper mounts", styles: ["muscle", "sedan"] },
+  { id: "wing", label: "Rear wing", description: "A rear deck wing with proper mounts", styles: ["muscle", "sedan", "exotic", "hyper"] },
 ];
 export const DECALS: readonly { id: DecalId; label: string; description: string; styles: readonly BodyStyle[] }[] = [
   { id: "none", label: "Clean", description: "No racing decal", styles: ALL_STYLES },
   { id: "stripe", label: "Racing stripe", description: "Twin stripes on the door panels", styles: ALL_STYLES },
-  { id: "flame", label: "Flames", description: "Side flame graphics", styles: ["coupe", "hatch", "muscle", "super", "sedan"] },
+  { id: "flame", label: "Flames", description: "Side flame graphics", styles: ["coupe", "hatch", "muscle", "super", "sedan", "exotic"] },
   { id: "number", label: "Number 07", description: "Door number roundel", styles: ALL_STYLES },
 ];
 
@@ -46,6 +46,18 @@ export const UPGRADE_LABEL: Record<UpgradeInput, string> = {
 };
 export const UPGRADE_COST = [1500, 3500, 6500, 10500];
 export const MAX_UPGRADE_LEVEL = 4;
+
+/**
+ * Upgrade price for one level of one car. Cars at or below the Halcyon GT
+ * price keep the original flat ladder exactly; pricier exotics scale up to
+ * a 5x ceiling so a hypercar build stays a meaningful investment.
+ */
+export function upgradePriceFor(spec: Pick<CarSpec, "price">, level: number): number {
+  const base = UPGRADE_COST[Math.max(0, Math.min(MAX_UPGRADE_LEVEL - 1, level))] ?? 0;
+  if (spec.price <= 42000) return base;
+  const factor = Math.min(5, Math.round((spec.price / 42000) * 2) / 2);
+  return Math.round(base * factor);
+}
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const color = (value: unknown, fallback: string) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : fallback;
@@ -124,11 +136,15 @@ export function withUpgradeLevel(upgrades: Upgrades, key: UpgradeKey, value: num
 }
 
 /** The same bounded formulas are used by the physics model and garage comparison. */
+/** Launch traction by drivetrain: AWD puts power down harder off the line,
+ *  FWD spins up sooner. Legacy cars (no drive field) stay neutral. */
+export const DRIVE_TRACTION: Record<string, number> = { fwd: 0.97, rwd: 1.0, awd: 1.06 };
+
 export function performanceStats(spec: CarSpec, upgrades: Upgrades) {
   const u = normalizeUpgrades(upgrades);
   return {
     topSpeed: spec.topSpeed * (1 + (u.transmission ?? 0) * 0.035),
-    accel: spec.accel * 0.5 * (1 + u.engine * 0.06),
+    accel: spec.accel * 0.5 * (1 + u.engine * 0.06) * (DRIVE_TRACTION[spec.drive ?? "rwd"] ?? 1),
     handling: spec.handling * (1 + (u.suspension ?? 0) * 0.05),
     brake: 32 * spec.brake * (1 + u.brakes * 0.08),
     grip: spec.grip * (1 + (u.tyres ?? 0) * 0.04),
